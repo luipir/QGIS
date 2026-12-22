@@ -109,7 +109,7 @@ class CORE_EXPORT QgsRasterDataProvider : public QgsDataProvider, public QgsRast
       const QString &uri, const QgsDataProvider::ProviderOptions &providerOptions = QgsDataProvider::ProviderOptions(), Qgis::DataProviderReadFlags flags = Qgis::DataProviderReadFlags()
     );
 
-    QgsRasterDataProvider *clone() const override = 0;
+    QgsRasterDataProvider *clone() const override = 0 SIP_FACTORY;
 
 
     /**
@@ -173,7 +173,7 @@ class CORE_EXPORT QgsRasterDataProvider : public QgsDataProvider, public QgsRast
      * Returns a string color name representation of a color interpretation.
      * It is translated since QGIS 3.40
      */
-    QString colorName( Qgis::RasterColorInterpretation colorInterpretation ) const;
+    static QString colorName( Qgis::RasterColorInterpretation colorInterpretation );
 
     //! Reload data (data could change)
     virtual bool reload() { return true; }
@@ -490,7 +490,7 @@ class CORE_EXPORT QgsRasterDataProvider : public QgsDataProvider, public QgsRast
     // TODO QGIS 5.0: rename createOptions to creationOptions for consistency with GDAL
 
     //! Creates a new dataset with mDataSourceURI
-    static QgsRasterDataProvider *create(
+    static std::unique_ptr<QgsRasterDataProvider> create(
       const QString &providerKey,
       const QString &uri,
       const QString &format,

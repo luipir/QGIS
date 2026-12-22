@@ -16,6 +16,7 @@
 #ifndef QGSTESSELLATEDPOLYGONGEOMETRY_H
 #define QGSTESSELLATEDPOLYGONGEOMETRY_H
 
+#include "qgis_3d.h"
 #include "qgsfeatureid.h"
 
 #include <Qt3DCore/QGeometry>
@@ -42,12 +43,12 @@ namespace Qt3DCore
  * \note Not available in Python bindings
  *
  */
-class QgsTessellatedPolygonGeometry : public Qt3DCore::QGeometry
+class _3D_EXPORT QgsTessellatedPolygonGeometry : public Qt3DCore::QGeometry
 {
     Q_OBJECT
   public:
     //! Constructor
-    QgsTessellatedPolygonGeometry( bool _withNormals = true, bool invertNormals = false, bool addBackFaces = false, bool addTextureCoords = false, QNode *parent = nullptr );
+    QgsTessellatedPolygonGeometry( bool _withNormals = true, bool invertNormals = false, bool addBackFaces = false, bool addTextureCoords = false, bool withTangents = false, QNode *parent = nullptr );
 
     //! Returns whether the normals of triangles will be inverted (useful for fixing clockwise / counter-clockwise face vertex orders)
     bool invertNormals() const { return mInvertNormals; }
@@ -102,6 +103,7 @@ class QgsTessellatedPolygonGeometry : public Qt3DCore::QGeometry
   private:
     Qt3DCore::QAttribute *mPositionAttribute = nullptr;
     Qt3DCore::QAttribute *mNormalAttribute = nullptr;
+    Qt3DCore::QAttribute *mTangentAttribute = nullptr;
     Qt3DCore::QAttribute *mTextureCoordsAttribute = nullptr;
     Qt3DCore::QBuffer *mVertexBuffer = nullptr;
     Qt3DCore::QBuffer *mIndexBuffer = nullptr;
@@ -114,6 +116,7 @@ class QgsTessellatedPolygonGeometry : public Qt3DCore::QGeometry
     bool mInvertNormals = false;
     bool mAddBackFaces = false;
     bool mAddTextureCoords = false;
+    bool mWithTangents = false;
 };
 
 #endif // QGSTESSELLATEDPOLYGONGEOMETRY_H

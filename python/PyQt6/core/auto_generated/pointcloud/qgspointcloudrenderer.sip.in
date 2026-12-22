@@ -158,6 +158,28 @@ Returns the feedback object used to cancel rendering
 .. versionadded:: 3.20
 %End
 
+    void setMapCrsZFilter( const QgsDoubleRange &range );
+%Docstring
+Sets the allowed range of Z values.
+
+Points which Z value is not in ``range`` after transformation will be
+discarded from rendering. If both bounds are set to infinite, no
+filtering is applied.
+
+.. seealso:: :py:func:`mapCrsZFilter`
+
+.. versionadded:: 4.4
+%End
+
+    QgsDoubleRange mapCrsZFilter() const;
+%Docstring
+Returns the allowable range of z values in the map (destination) CRS.
+
+.. seealso:: :py:func:`setMapCrsZFilter`
+
+.. versionadded:: 4.4
+%End
+
 
 
   private:
@@ -194,6 +216,11 @@ Abstract base class for 2d point cloud renderers.
 %End
   public:
 
+    enum class Property /BaseType=IntEnum/
+    {
+      Color,
+    };
+
     QgsPointCloudRenderer();
 
     virtual ~QgsPointCloudRenderer();
@@ -225,7 +252,7 @@ rendered By default if not overridden in the subclass renderer will
 return true ( the renderer is responsible for the filtering behavior )
 %End
 
-    static QgsPointCloudRenderer *load( QDomElement &element, const QgsReadWriteContext &context ) /Factory/;
+    static std::unique_ptr<QgsPointCloudRenderer> load( QDomElement &element, const QgsReadWriteContext &context );
 %Docstring
 Creates a renderer from an XML ``element``.
 
@@ -663,6 +690,37 @@ Sets the shading ``renderer`` used to render shading on the layer.
 .. versionadded:: 4.2
 %End
 
+    static const QgsPropertiesDefinition &propertyDefinitions();
+%Docstring
+Returns the property definitions for data defined properties used by the
+renderer.
+
+.. versionadded:: 4.2
+%End
+
+    const QgsPropertyCollection &dataDefinedProperties() const;
+%Docstring
+Returns the renderer's property collection, used for data defined
+overrides.
+
+.. seealso:: :py:func:`setDataDefinedProperties`
+
+.. versionadded:: 4.2
+%End
+
+    void setDataDefinedProperties( const QgsPropertyCollection &collection );
+%Docstring
+Sets the renderer's property collection, used for data defined
+overrides.
+
+:param collection: property collection. Existing properties will be
+                   replaced.
+
+.. seealso:: :py:func:`dataDefinedProperties`
+
+.. versionadded:: 4.2
+%End
+
   protected:
     static void pointXY( QgsPointCloudRenderContext &context, const char *ptr, int i, double &x, double &y );
 %Docstring
@@ -718,6 +776,7 @@ to the specified DOM ``element``.
 
 .. seealso:: :py:func:`restoreCommonProperties`
 %End
+
 
   private:
     QgsPointCloudRenderer( const QgsPointCloudRenderer &other );

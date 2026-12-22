@@ -164,9 +164,9 @@ Returns the current value of the parameter.
 .. seealso:: :py:func:`setWidgetValue`
 %End
 
-    void setDialog( QDialog *dialog );
+    void setDialog( QWidget *dialog );
 %Docstring
-Sets the parent ``dialog`` in which the widget is shown.
+Sets the parent ``dialog`` (or widget) in which the widget is shown.
 
 .. versionadded:: 3.8
 %End
@@ -189,6 +189,32 @@ Emitted whenever the definition of the parameter is changed in the
 widget.
 
 .. versionadded:: 4.0
+%End
+
+    void inputParameterHighlighted( const QString &parameterName );
+%Docstring
+Emitted when an input parameter is temporarily highlighted (preselected)
+in the widget.
+
+``parameterName`` will be empty if a previously highlighted parameter
+has been unhighlighted.
+
+.. seealso:: :py:func:`childAlgorithmOutputHighlighted`
+
+.. versionadded:: 4.6
+%End
+
+    void childAlgorithmOutputHighlighted( const QString &childId, const QString &outputName );
+%Docstring
+Emitted when an child algorithm output is temporarily highlighted
+(preselected) in the widget.
+
+``childId`` will be empty if a previously highlighted output has been
+unhighlighted.
+
+.. seealso:: :py:func:`inputParameterHighlighted`
+
+.. versionadded:: 4.6
 %End
 
 };

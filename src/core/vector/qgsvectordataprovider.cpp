@@ -290,7 +290,7 @@ void QgsVectorDataProvider::setEncoding( const QString &e )
       // can we use the OGR proxy codec?
       if ( QgsOgrProxyTextCodec::supportedCodecs().contains( e, Qt::CaseInsensitive ) )
       {
-        //from the Qt docs (https://doc.qt.io/qt-5/qtextcodec.html#QTextCodec-1)
+        //from the Qt docs (https://doc.qt.io/qt-6/qtextcodec.html#QTextCodec-1)
         // "The QTextCodec should always be constructed on the heap (i.e. with new).
         // Qt takes ownership and will delete it when the application terminates."
         mEncoding = new QgsOgrProxyTextCodec( e.toLocal8Bit() );
@@ -479,12 +479,12 @@ bool QgsVectorDataProvider::supportedType( const QgsField &field ) const
 {
   QGIS_PROTECT_QOBJECT_THREAD_ACCESS
 
-  QgsDebugMsgLevel( u"field name = %1 type = %2 length = %3 precision = %4"_s.arg( field.name(), QVariant::typeToName( field.type() ) ).arg( field.length() ).arg( field.precision() ), 2 );
+  QgsDebugMsgLevel( u"field name = %1 type = %2 length = %3 precision = %4"_s.arg( field.name(), QMetaType( field.type() ).name() ).arg( field.length() ).arg( field.precision() ), 2 );
 
   for ( const NativeType &nativeType : mNativeTypes )
   {
     QgsDebugMsgLevel(
-      u"native field type = %1 min length = %2 max length = %3 min precision = %4 max precision = %5"_s.arg( QVariant::typeToName( nativeType.mType ) )
+      u"native field type = %1 min length = %2 max length = %3 min precision = %4 max precision = %5"_s.arg( QMetaType( nativeType.mType ).name() )
         .arg( nativeType.mMinLen )
         .arg( nativeType.mMaxLen )
         .arg( nativeType.mMinPrec )
@@ -750,7 +750,7 @@ QVariant QgsVectorDataProvider::convertValue( QMetaType::Type type, const QStrin
 {
   QVariant v( value );
 
-  if ( !v.convert( type ) || value.isNull() )
+  if ( !v.convert( QMetaType( type ) ) || value.isNull() )
     v = QgsVariantUtils::createNullVariant( type );
 
   return v;
@@ -873,6 +873,13 @@ QgsFeatureRenderer *QgsVectorDataProvider::createRenderer( const QVariantMap & )
 }
 
 QgsAbstractVectorLayerLabeling *QgsVectorDataProvider::createLabeling( const QVariantMap & ) const
+{
+  QGIS_PROTECT_QOBJECT_THREAD_ACCESS
+
+  return nullptr;
+}
+
+const QgsLayerRenderingSettings *QgsVectorDataProvider::renderingSettings( const QVariantMap & ) const
 {
   QGIS_PROTECT_QOBJECT_THREAD_ACCESS
 

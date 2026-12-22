@@ -20,6 +20,7 @@
 #include "qgscolorrampimpl.h"
 #include "qgscolorutils.h"
 #include "qgscurvepolygon.h"
+#include "qgsdatadefinedutils.h"
 #include "qgsexpression.h"
 #include "qgsexpressioncontextutils.h"
 #include "qgsexpressionnode.h"
@@ -522,15 +523,20 @@ QgsArrowSymbolLayer::HeadType QgsSymbolLayerUtils::decodeArrowHeadType( const QV
   if ( ok )
     *ok = true;
 
+  static constexpr auto ARROW_HEAD_MAP = makeDataDefinedStringDecoder<QgsArrowSymbolLayer::HeadType>( {
+    { u"single", QgsArrowSymbolLayer::HeadSingle },
+    { u"reversed", QgsArrowSymbolLayer::HeadReversed },
+    { u"double", QgsArrowSymbolLayer::HeadDouble },
+  } );
+
+  auto evaluatedArrowHead = ARROW_HEAD_MAP.lookup( value.toString() );
+  if ( evaluatedArrowHead )
+  {
+    return *evaluatedArrowHead;
+  }
+
   bool intOk = false;
-  const QString s = value.toString().toLower().trimmed();
-  if ( s == "single"_L1 )
-    return QgsArrowSymbolLayer::HeadSingle;
-  else if ( s == "reversed"_L1 )
-    return QgsArrowSymbolLayer::HeadReversed;
-  else if ( s == "double"_L1 )
-    return QgsArrowSymbolLayer::HeadDouble;
-  else if ( value.toInt() == 1 )
+  if ( value.toInt() == 1 )
     return QgsArrowSymbolLayer::HeadReversed;
   else if ( value.toInt() == 2 )
     return QgsArrowSymbolLayer::HeadDouble;
@@ -547,15 +553,20 @@ QgsArrowSymbolLayer::ArrowType QgsSymbolLayerUtils::decodeArrowType( const QVari
   if ( ok )
     *ok = true;
 
+  static constexpr auto ARROW_TYPE_MAP = makeDataDefinedStringDecoder<QgsArrowSymbolLayer::ArrowType>( {
+    { u"plain", QgsArrowSymbolLayer::ArrowPlain },
+    { u"lefthalf", QgsArrowSymbolLayer::ArrowLeftHalf },
+    { u"righthalf", QgsArrowSymbolLayer::ArrowRightHalf },
+  } );
+
+  auto evaluatedArrowType = ARROW_TYPE_MAP.lookup( value.toString() );
+  if ( evaluatedArrowType )
+  {
+    return *evaluatedArrowType;
+  }
+
   bool intOk = false;
-  const QString s = value.toString().toLower().trimmed();
-  if ( s == "plain"_L1 )
-    return QgsArrowSymbolLayer::ArrowPlain;
-  else if ( s == "lefthalf"_L1 )
-    return QgsArrowSymbolLayer::ArrowLeftHalf;
-  else if ( s == "righthalf"_L1 )
-    return QgsArrowSymbolLayer::ArrowRightHalf;
-  else if ( value.toInt() == 1 )
+  if ( value.toInt() == 1 )
     return QgsArrowSymbolLayer::ArrowLeftHalf;
   else if ( value.toInt() == 2 )
     return QgsArrowSymbolLayer::ArrowRightHalf;
@@ -569,18 +580,21 @@ QgsArrowSymbolLayer::ArrowType QgsSymbolLayerUtils::decodeArrowType( const QVari
 
 Qgis::MarkerClipMode QgsSymbolLayerUtils::decodeMarkerClipMode( const QString &string, bool *ok )
 {
-  const QString compareString = string.trimmed();
   if ( ok )
     *ok = true;
 
-  if ( compareString.compare( "no"_L1, Qt::CaseInsensitive ) == 0 )
-    return Qgis::MarkerClipMode::NoClipping;
-  else if ( compareString.compare( "shape"_L1, Qt::CaseInsensitive ) == 0 )
-    return Qgis::MarkerClipMode::Shape;
-  else if ( compareString.compare( "centroid_within"_L1, Qt::CaseInsensitive ) == 0 )
-    return Qgis::MarkerClipMode::CentroidWithin;
-  else if ( compareString.compare( "completely_within"_L1, Qt::CaseInsensitive ) == 0 )
-    return Qgis::MarkerClipMode::CompletelyWithin;
+  static constexpr auto MARKER_CLIP_MODE_MAP = makeDataDefinedStringDecoder<Qgis::MarkerClipMode>( {
+    { u"no", Qgis::MarkerClipMode::NoClipping },
+    { u"shape", Qgis::MarkerClipMode::Shape },
+    { u"centroidwithin", Qgis::MarkerClipMode::CentroidWithin },
+    { u"completelywithin", Qgis::MarkerClipMode::CompletelyWithin },
+  } );
+
+  auto evaluatedMode = MARKER_CLIP_MODE_MAP.lookup( string );
+  if ( evaluatedMode )
+  {
+    return *evaluatedMode;
+  }
 
   if ( ok )
     *ok = false;
@@ -605,16 +619,20 @@ QString QgsSymbolLayerUtils::encodeMarkerClipMode( Qgis::MarkerClipMode mode )
 
 Qgis::LineClipMode QgsSymbolLayerUtils::decodeLineClipMode( const QString &string, bool *ok )
 {
-  const QString compareString = string.trimmed();
   if ( ok )
     *ok = true;
 
-  if ( compareString.compare( "no"_L1, Qt::CaseInsensitive ) == 0 )
-    return Qgis::LineClipMode::NoClipping;
-  else if ( compareString.compare( "during_render"_L1, Qt::CaseInsensitive ) == 0 )
-    return Qgis::LineClipMode::ClipPainterOnly;
-  else if ( compareString.compare( "before_render"_L1, Qt::CaseInsensitive ) == 0 )
-    return Qgis::LineClipMode::ClipToIntersection;
+  static constexpr auto LINE_CLIP_MODE_MAP = makeDataDefinedStringDecoder<Qgis::LineClipMode>( {
+    { u"no", Qgis::LineClipMode::NoClipping },
+    { u"duringrender", Qgis::LineClipMode::ClipPainterOnly },
+    { u"beforerender", Qgis::LineClipMode::ClipToIntersection },
+  } );
+
+  auto evaluatedMode = LINE_CLIP_MODE_MAP.lookup( string );
+  if ( evaluatedMode )
+  {
+    return *evaluatedMode;
+  }
 
   if ( ok )
     *ok = false;
@@ -1172,7 +1190,7 @@ QPixmap QgsSymbolLayerUtils::colorRampPreviewPixmap( QgsColorRamp *ramp, QSize s
         const QPen pen( ramp->color( static_cast< double >( i ) / size.width() ) );
         painter.setPen( pen );
         const int x = flipDirection ? size.width() - i - 1 : i;
-        painter.drawLine( x, 0 + padding, x, size.height() - 1 - padding );
+        painter.drawLine( QLineF( x, 0 + padding, x, size.height() - 1 - padding ) );
       }
       break;
     }
@@ -1184,7 +1202,7 @@ QPixmap QgsSymbolLayerUtils::colorRampPreviewPixmap( QgsColorRamp *ramp, QSize s
         const QPen pen( ramp->color( static_cast< double >( i ) / size.height() ) );
         painter.setPen( pen );
         const int y = flipDirection ? size.height() - i - 1 : i;
-        painter.drawLine( 0 + padding, y, size.width() - 1 - padding, y );
+        painter.drawLine( QLineF( 0 + padding, y, size.width() - 1 - padding, y ) );
       }
       break;
     }
@@ -3280,7 +3298,7 @@ bool QgsSymbolLayerUtils::functionFromSldElement( QDomElement &element, QString 
   }
 
   // parse ogc:Filter
-  QgsExpression *expr = QgsOgcUtils::expressionFromOgcFilter( elem );
+  std::unique_ptr<QgsExpression> expr = QgsOgcUtils::expressionFromOgcFilter( elem );
   if ( !expr )
     return false;
 
@@ -3294,7 +3312,6 @@ bool QgsSymbolLayerUtils::functionFromSldElement( QDomElement &element, QString 
     function = expr->expression();
   }
 
-  delete expr;
   return valid;
 }
 
@@ -3534,7 +3551,7 @@ void QgsSymbolLayerUtils::clearSymbolMap( QgsSymbolMap &symbols )
   symbols.clear();
 }
 
-QMimeData *QgsSymbolLayerUtils::symbolToMimeData( const QgsSymbol *symbol )
+std::unique_ptr<QMimeData> QgsSymbolLayerUtils::symbolToMimeData( const QgsSymbol *symbol )
 {
   if ( !symbol )
     return nullptr;
@@ -3549,7 +3566,7 @@ QMimeData *QgsSymbolLayerUtils::symbolToMimeData( const QgsSymbol *symbol )
   mimeData->setImageData( symbolPreviewPixmap( symbol, QSize( 100, 100 ), 18 ).toImage() );
   mimeData->setColorData( symbol->color() );
 
-  return mimeData.release();
+  return mimeData;
 }
 
 std::unique_ptr< QgsSymbol > QgsSymbolLayerUtils::symbolFromMimeData( const QMimeData *data )
@@ -3744,11 +3761,11 @@ QList<QColor> QgsSymbolLayerUtils::parseColorList( const QString &colorStr )
   return colors;
 }
 
-QMimeData *QgsSymbolLayerUtils::colorToMimeData( const QColor &color )
+std::unique_ptr<QMimeData> QgsSymbolLayerUtils::colorToMimeData( const QColor &color )
 {
   //set both the mime color data (which includes alpha channel), and the text (which is the color's hex
   //value, and can be used when pasting colors outside of QGIS).
-  QMimeData *mimeData = new QMimeData;
+  auto mimeData = std::make_unique<QMimeData>();
   mimeData->setColorData( QVariant( color ) );
   mimeData->setText( color.name() );
   return mimeData;
@@ -3901,10 +3918,10 @@ QgsNamedColorList QgsSymbolLayerUtils::colorListFromMimeData( const QMimeData *d
   return mimeColors;
 }
 
-QMimeData *QgsSymbolLayerUtils::colorListToMimeData( const QgsNamedColorList &colorList, const bool allFormats )
+std::unique_ptr<QMimeData> QgsSymbolLayerUtils::colorListToMimeData( const QgsNamedColorList &colorList, const bool allFormats )
 {
   //native format
-  QMimeData *mimeData = new QMimeData();
+  auto mimeData = std::make_unique<QMimeData>();
   QDomDocument xmlDoc;
   QDomElement xmlRootElement = xmlDoc.createElement( u"ColorSchemeModelDragData"_s );
   xmlDoc.appendChild( xmlRootElement );
@@ -5818,3 +5835,262 @@ void QgsSymbolLayerUtils::resetSymbolLayerIds( QgsSymbol *symbol )
 {
   changeSymbolLayerIds( symbol, []() { return QUuid::createUuid().toString(); } );
 }
+
+///@cond PRIVATE
+
+QList<QList<QgsSymbolLayerUtils::BlankSegments>> QgsSymbolLayerUtils::parseBlankSegments( const QString &strBlankSegments, const QgsRenderContext &renderContext, Qgis::RenderUnit unit, QString &error )
+{
+  QString currentNumber;
+  QList<QList<BlankSegments>> blankSegments;
+  constexpr char internalError[] = "Internal error while processing blank segments";
+
+  auto appendLevel = [&blankSegments, &internalError]( int level ) -> void {
+    if ( level == 0 )
+    {
+      blankSegments.append( QList<BlankSegments>() );
+    }
+    else if ( level == 1 )
+    {
+      if ( blankSegments.isEmpty() )
+        throw std::runtime_error( internalError ); // should not happen
+      blankSegments.back().append( BlankSegments() );
+    }
+    else if ( level == 2 )
+    {
+      if ( blankSegments.isEmpty() || blankSegments.back().isEmpty() )
+        throw std::runtime_error( internalError ); // should not happen
+      blankSegments.back().back().append( QPair<double, double>( -1, -1 ) );
+    }
+    else
+      throw std::runtime_error( internalError ); // should not happen
+  };
+
+  auto addNumber = [&blankSegments, &internalError, &currentNumber]( const QChar &c ) -> void {
+    if ( blankSegments.isEmpty() || blankSegments.back().isEmpty() || blankSegments.back().back().isEmpty() )
+    {
+      throw std::runtime_error( internalError ); // should not happen
+    }
+
+    if ( ( c == ')' || c == ',' ) && blankSegments.back().back().back().first == -1 )
+    {
+      throw std::runtime_error( "Missing number" );
+    }
+
+    if ( blankSegments.back().back().back().second != -1 )
+    {
+      throw std::runtime_error( "Too many number" );
+    }
+
+    bool ok;
+    const double number = currentNumber.toDouble( &ok );
+    if ( !ok )
+    {
+      throw std::runtime_error( u"bad formatted number '%1'"_s.arg( currentNumber ).toStdString() );
+    }
+
+    BlankSegments &segments = blankSegments.back().back();
+    if ( segments.back().first == -1 )
+    {
+      if ( segments.count() > 1 && segments.at( segments.count() - 2 ).second > number )
+        throw std::runtime_error( u"Wrong blank segments distances, start (%1) < previous end (%2)"_s.arg( number ).arg( segments.at( segments.count() - 2 ).second ).toStdString() );
+
+      blankSegments.back().back().back().first = number;
+    }
+    else if ( blankSegments.back().back().back().first > number )
+    {
+      throw std::runtime_error( u"Wrong blank segments distances, start (%1) > end (%2)"_s.arg( blankSegments.back().back().back().first ).arg( number ).toStdString() );
+    }
+    else
+    {
+      blankSegments.back().back().back().second = number;
+    }
+    currentNumber.clear();
+  };
+
+  int level = -1;
+  int iChar = 0;
+  try
+  {
+    for ( const QChar &c : strBlankSegments )
+    {
+      if ( !currentNumber.isEmpty() && ( c.isSpace() || c == ')' || c == ',' ) )
+      {
+        if ( level < 2 )
+          throw std::runtime_error( "Missing '('" );
+        addNumber( c );
+      }
+
+      if ( c == '(' )
+      {
+        if ( level >= 2 )
+          throw std::runtime_error( "Extraneous '('" );
+        appendLevel( ++level );
+      }
+      else if ( c == ')' )
+      {
+        if ( level < 0 )
+          throw std::runtime_error( "Extraneous ')'" );
+        if ( level == 2 && !blankSegments.isEmpty() && !blankSegments.back().isEmpty() && blankSegments.back().back().count() == 1 && blankSegments.back().back().back() == QPair<double, double>( -1, -1 ) )
+        {
+          blankSegments.back().back().pop_back();
+        }
+        level--;
+      }
+      else if ( c == ',' )
+      {
+        if ( ( level == 0 && blankSegments.count() == 0 )
+             || ( level == 1 && !blankSegments.isEmpty() && blankSegments.back().count() == 0 )
+             || ( level == 2 && !blankSegments.isEmpty() && !blankSegments.back().isEmpty() && blankSegments.back().back().count() == 0 ) )
+          throw std::runtime_error( "No elements, Not expecting ','" );
+
+        appendLevel( level );
+      }
+      else if ( c.isNumber() || c == '.' )
+      {
+        currentNumber.append( c );
+      }
+      else if ( !c.isSpace() )
+      {
+        throw std::runtime_error( u"Invalid character '%1'"_s.arg( c ).toStdString() );
+      }
+      iChar++;
+    }
+    if ( level != -1 )
+    {
+      throw std::runtime_error( "Missing ')'" );
+    }
+  }
+  catch ( const std::exception &e )
+  {
+    blankSegments.clear();
+    error = u"%1 (column: %2)"_s.arg( e.what() ).arg( iChar );
+  }
+
+  // convert in pixels
+  std::for_each( blankSegments.begin(), blankSegments.end(), [&renderContext, &unit]( QList<BlankSegments> &rings ) {
+    std::for_each( rings.begin(), rings.end(), [&renderContext, &unit]( BlankSegments &blankSegments ) {
+      std::for_each( blankSegments.begin(), blankSegments.end(), [&renderContext, &unit]( QPair<double, double> &blankSegment ) {
+        blankSegment.first = renderContext.convertToPainterUnits( blankSegment.first, unit );
+        blankSegment.second = renderContext.convertToPainterUnits( blankSegment.second, unit );
+      } );
+    } );
+  } );
+
+  return blankSegments;
+}
+
+QgsSymbolLayerUtils::ExtraItems QgsSymbolLayerUtils::parseExtraItems( const QString &strExtraItems, QString &error )
+{
+  QString currentNumber;
+  ExtraItems extraItems;
+  int nbNumbers = 0;
+
+  auto addNumber = [&extraItems, &currentNumber, &nbNumbers]( const QChar &c ) -> QString {
+    if ( c == ',' && nbNumbers == 0 )
+    {
+      return u"Missing number"_s;
+    }
+    else if ( nbNumbers >= 3 )
+    {
+      return u"Too many number"_s;
+    }
+    else
+    {
+      bool ok;
+      const double number = currentNumber.toDouble( &ok );
+      if ( !ok )
+      {
+        return u"bad formatted number '%1'"_s.arg( currentNumber );
+      }
+      else
+      {
+        switch ( nbNumbers )
+        {
+          case 0:
+            extraItems.append( { { number, 0 }, 0 } );
+            break;
+
+          case 1:
+            extraItems.back().first.setY( number );
+            break;
+
+          case 2:
+            if ( number < 0 || number > 360 )
+            {
+              return u"Angle must be between 0° and 360°"_s;
+            }
+
+            extraItems.back().second = number;
+            break;
+
+          default:
+            return u"Too many number"_s;
+        }
+
+        nbNumbers++;
+        currentNumber.clear();
+      }
+    }
+
+    return QString();
+  };
+
+  int iChar = 0;
+  for ( const QChar &c : strExtraItems )
+  {
+    if ( !currentNumber.isEmpty() && ( c.isSpace() || c == ',' ) )
+    {
+      error = addNumber( c );
+    }
+
+    if ( !error.isEmpty() )
+    {
+      break;
+    }
+
+    if ( c == ',' )
+    {
+      if ( extraItems.count() == 0 )
+      {
+        error = u"No elements, Not expecting ','"_s;
+      }
+      nbNumbers = 0;
+    }
+    else if ( c.isNumber() || c == '.' || c == '-' )
+    {
+      currentNumber.append( c );
+    }
+    else if ( !c.isSpace() )
+    {
+      error = u"Invalid character '%1'"_s.arg( c );
+    }
+
+    if ( !error.isEmpty() )
+    {
+      break;
+    }
+
+    iChar++;
+  }
+
+  // This is the end but there may have still a number to add
+  if ( error.isEmpty() && !currentNumber.isEmpty() )
+  {
+    error = addNumber( ' ' );
+  }
+
+  if ( error.isEmpty() && nbNumbers != 0 && nbNumbers != 3 )
+  {
+    error = u"Missing number"_s;
+  }
+
+  if ( !error.isEmpty() )
+  {
+    extraItems.clear();
+    error += u" (column: %1)"_s.arg( iChar );
+  }
+
+  return extraItems;
+}
+
+///@endcond

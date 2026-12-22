@@ -15,10 +15,16 @@
 
 #include "qgsvectorlayer3drendererwidget.h"
 
+#include "qgisapp.h"
 #include "qgs3dsymbolregistry.h"
+#include "qgs3dsymbolutils.h"
 #include "qgsapplication.h"
+#include "qgscategorized3drenderer.h"
+#include "qgscategorized3drendererwidget.h"
+#include "qgsmapcanvas.h"
 #include "qgsrulebased3drenderer.h"
 #include "qgsrulebased3drendererwidget.h"
+#include "qgssinglesymbolrenderer.h"
 #include "qgssymbol3dwidget.h"
 #include "qgsvectorlayer.h"
 #include "qgsvectorlayer3dpropertieswidget.h"
@@ -37,7 +43,7 @@
 using namespace Qt::StringLiterals;
 
 QgsSingleSymbol3DRendererWidget::QgsSingleSymbol3DRendererWidget( QgsVectorLayer *layer, QWidget *parent )
-  : QWidget( parent )
+  : QgsPanelWidget( parent )
   , mLayer( layer )
 {
   // If layer is null, the widget cannot be created.
@@ -53,13 +59,14 @@ QgsSingleSymbol3DRendererWidget::QgsSingleSymbol3DRendererWidget( QgsVectorLayer
   scrollLayout->addWidget( scrollArea );
 
   widgetSymbol = new QgsSymbol3DWidget( mLayer, this );
+  widgetSymbol->setMode( Qgis::MaterialWidgetMode::Compact );
   scrollArea->setWidget( widgetSymbol );
 
   setLayout( scrollLayout );
 
-  connect( widgetSymbol, &QgsSymbol3DWidget::widgetChanged, this, &QgsSingleSymbol3DRendererWidget::widgetChanged );
+  connect( widgetSymbol, &QgsSymbol3DWidget::changed, this, &QgsSingleSymbol3DRendererWidget::changed );
+  connect( widgetSymbol, &QgsSymbol3DWidget::showPanel, this, &QgsSingleSymbol3DRendererWidget::openPanel );
 }
-
 
 void QgsSingleSymbol3DRendererWidget::setLayer( QgsVectorLayer *layer )
 {
@@ -69,22 +76,52 @@ void QgsSingleSymbol3DRendererWidget::setLayer( QgsVectorLayer *layer )
   mLayer = layer;
 
   QgsAbstract3DRenderer *r = mLayer->renderer3D();
+  bool rendererSet = false;
   if ( r && r->type() == "vector"_L1 )
   {
     QgsVectorLayer3DRenderer *vectorRenderer = static_cast<QgsVectorLayer3DRenderer *>( r );
     widgetSymbol->setSymbol( vectorRenderer->symbol(), mLayer );
+    rendererSet = true;
   }
-  else
+  else if ( QgsAbstractVectorLayer3DRenderer *vectorRenderer = dynamic_cast< QgsAbstractVectorLayer3DRenderer * >( r ) )
   {
-    const std::unique_ptr<QgsAbstract3DSymbol> sym( QgsApplication::symbol3DRegistry()->defaultSymbolForGeometryType( mLayer->geometryType() ) );
-    sym->setDefaultPropertiesFromLayer( mLayer );
-    widgetSymbol->setSymbol( sym.get(), mLayer );
+    std::unique_ptr< QgsVectorLayer3DRenderer > newRenderer = QgsVectorLayer3DRenderer::convertFromRenderer( vectorRenderer );
+    if ( newRenderer )
+    {
+      widgetSymbol->setSymbol( newRenderer->symbol(), mLayer );
+      rendererSet = true;
+    }
+  }
+  if ( !rendererSet )
+  {
+    std::unique_ptr<QgsAbstract3DSymbol> symbol3D;
+    QgsFeatureRenderer *renderer2D = mLayer->renderer();
+    // Initialize the 3D symbol from the 2D single-symbol renderer
+    // to provide a matching default appearance
+    if ( renderer2D && renderer2D->type() == "singleSymbol"_L1 )
+    {
+      QgsSingleSymbolRenderer *singleRenderer2D = qgis::down_cast<QgsSingleSymbolRenderer *>( renderer2D );
+      symbol3D = Qgs3DSymbolUtils::create3DSymbolFrom2D( mLayer, singleRenderer2D->symbol() );
+    }
+    else
+    {
+      symbol3D = QgsApplication::symbol3DRegistry()->defaultSymbolForGeometryType( mLayer->geometryType() );
+      symbol3D->setDefaultPropertiesFromLayer( mLayer );
+    }
+
+    widgetSymbol->setSymbol( symbol3D.get(), mLayer );
   }
 }
 
 std::unique_ptr<QgsAbstract3DSymbol> QgsSingleSymbol3DRendererWidget::symbol()
 {
   return widgetSymbol->symbol(); // cloned or null
+}
+
+void QgsSingleSymbol3DRendererWidget::setDockMode( bool dockMode )
+{
+  widgetSymbol->setDockMode( dockMode );
+  QgsPanelWidget::setDockMode( dockMode );
 }
 
 // -------
@@ -101,6 +138,7 @@ QgsVectorLayer3DRendererWidget::QgsVectorLayer3DRendererWidget( QgsMapLayer *lay
   cboRendererType = new QComboBox( this );
   cboRendererType->addItem( QgsApplication::getThemeIcon( u"mIconRenderOnTerrain.svg"_s ), tr( "Render on Terrain Surface" ) );
   cboRendererType->addItem( QgsApplication::getThemeIcon( u"rendererSingleSymbol.svg"_s ), tr( "Single Symbol" ) );
+  cboRendererType->addItem( QgsApplication::getThemeIcon( u"rendererCategorizedSymbol.svg"_s ), tr( "Categorized" ) );
   cboRendererType->addItem( QgsApplication::getThemeIcon( u"rendererRuleBasedSymbol.svg"_s ), tr( "Rule-based" ) );
 
   widgetBaseProperties = new QgsVectorLayer3DPropertiesWidget( this );
@@ -112,17 +150,23 @@ QgsVectorLayer3DRendererWidget::QgsVectorLayer3DRendererWidget( QgsMapLayer *lay
 
   widgetNoRenderer = new QLabel;
   widgetSingleSymbolRenderer = new QgsSingleSymbol3DRendererWidget( qobject_cast<QgsVectorLayer *>( layer ), this );
+  widgetCategorizedRenderer = new QgsCategorized3DRendererWidget( this );
   widgetRuleBasedRenderer = new QgsRuleBased3DRendererWidget( this );
 
   widgetRendererStack->addWidget( widgetNoRenderer );
   widgetRendererStack->addWidget( widgetSingleSymbolRenderer );
+  widgetRendererStack->addWidget( widgetCategorizedRenderer );
   widgetRendererStack->addWidget( widgetRuleBasedRenderer );
 
   connect( cboRendererType, qOverload<int>( &QComboBox::currentIndexChanged ), this, &QgsVectorLayer3DRendererWidget::onRendererTypeChanged );
-  connect( widgetSingleSymbolRenderer, &QgsSingleSymbol3DRendererWidget::widgetChanged, this, &QgsVectorLayer3DRendererWidget::widgetChanged );
-  connect( widgetRuleBasedRenderer, &QgsRuleBased3DRendererWidget::widgetChanged, this, &QgsVectorLayer3DRendererWidget::widgetChanged );
+  connect( widgetSingleSymbolRenderer, &QgsSingleSymbol3DRendererWidget::changed, this, &QgsVectorLayer3DRendererWidget::changed );
+  connect( widgetSingleSymbolRenderer, &QgsSingleSymbol3DRendererWidget::showPanel, this, &QgsPanelWidget::openPanel );
+  connect( widgetCategorizedRenderer, &QgsCategorized3DRendererWidget::changed, this, &QgsVectorLayer3DRendererWidget::changed );
+  connect( widgetCategorizedRenderer, &QgsCategorized3DRendererWidget::showPanel, this, &QgsPanelWidget::openPanel );
+  connect( widgetRuleBasedRenderer, &QgsRuleBased3DRendererWidget::changed, this, &QgsVectorLayer3DRendererWidget::changed );
   connect( widgetRuleBasedRenderer, &QgsRuleBased3DRendererWidget::showPanel, this, &QgsPanelWidget::openPanel );
-  connect( widgetBaseProperties, &QgsVectorLayer3DPropertiesWidget::changed, this, &QgsVectorLayer3DRendererWidget::widgetChanged );
+
+  connect( widgetBaseProperties, &QgsVectorLayer3DPropertiesWidget::changed, this, &QgsVectorLayer3DRendererWidget::changed );
 
   setProperty( "helpPage", u"working_with_vector/vector_properties.html#d-view-properties"_s );
 
@@ -147,9 +191,14 @@ void QgsVectorLayer3DRendererWidget::syncToLayer( QgsMapLayer *layer )
     pageIndex = 1;
     widgetSingleSymbolRenderer->setLayer( vlayer );
   }
-  else if ( r && r->type() == "rulebased"_L1 )
+  else if ( r && r->type() == "categorized"_L1 )
   {
     pageIndex = 2;
+    widgetCategorizedRenderer->setLayer( vlayer );
+  }
+  else if ( r && r->type() == "rulebased"_L1 )
+  {
+    pageIndex = 3;
     widgetRuleBasedRenderer->setLayer( vlayer );
   }
   else
@@ -159,7 +208,7 @@ void QgsVectorLayer3DRendererWidget::syncToLayer( QgsMapLayer *layer )
   widgetRendererStack->setCurrentIndex( pageIndex );
   whileBlocking( cboRendererType )->setCurrentIndex( pageIndex );
 
-  if ( r && ( r->type() == "vector"_L1 || r->type() == "rulebased"_L1 ) )
+  if ( r && ( QStringList { u"vector"_s, u"rulebased"_s, u"categorized"_s }.contains( r->type() ) ) )
   {
     widgetBaseProperties->load( static_cast<QgsAbstractVectorLayer3DRenderer *>( r ) );
   }
@@ -172,7 +221,9 @@ void QgsVectorLayer3DRendererWidget::syncToLayer( QgsMapLayer *layer )
 void QgsVectorLayer3DRendererWidget::setDockMode( bool dockMode )
 {
   QgsPanelWidget::setDockMode( dockMode );
+  widgetSingleSymbolRenderer->setDockMode( dockMode );
   widgetRuleBasedRenderer->setDockMode( dockMode );
+  widgetCategorizedRenderer->setDockMode( dockMode );
 }
 
 
@@ -195,7 +246,15 @@ void QgsVectorLayer3DRendererWidget::apply()
     break;
     case 2:
     {
-      QgsRuleBased3DRenderer *r = new QgsRuleBased3DRenderer( widgetRuleBasedRenderer->rootRule()->clone() );
+      std::unique_ptr<QgsCategorized3DRenderer> renderer( widgetCategorizedRenderer->renderer()->clone() );
+      renderer->setLayer( qobject_cast<QgsVectorLayer *>( mLayer ) );
+      widgetBaseProperties->apply( renderer.get() );
+      mLayer->setRenderer3D( renderer.release() );
+    }
+    break;
+    case 3:
+    {
+      QgsRuleBased3DRenderer *r = new QgsRuleBased3DRenderer( widgetRuleBasedRenderer->rootRule()->clone().release() );
       r->setLayer( qobject_cast<QgsVectorLayer *>( mLayer ) );
       widgetBaseProperties->apply( r );
       mLayer->setRenderer3D( r );
@@ -217,12 +276,15 @@ void QgsVectorLayer3DRendererWidget::onRendererTypeChanged( int index )
       widgetSingleSymbolRenderer->setLayer( qobject_cast<QgsVectorLayer *>( mLayer ) );
       break;
     case 2:
+      widgetCategorizedRenderer->setLayer( qobject_cast<QgsVectorLayer *>( mLayer ) );
+      break;
+    case 3:
       widgetRuleBasedRenderer->setLayer( qobject_cast<QgsVectorLayer *>( mLayer ) );
       break;
     default:
       Q_ASSERT( false );
   }
-  emit widgetChanged();
+  emit changed();
 }
 
 

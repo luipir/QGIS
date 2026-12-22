@@ -79,6 +79,12 @@ class CORE_EXPORT QgsTimeDuration
     QString toString() const;
 
     /**
+     * Converts the duration to a human readable duration string.
+     * \since QGIS 4.6
+     */
+    QString toDisplayString() const;
+
+    /**
      * Returns the total duration in seconds.
      *
      * \warning If the duration contains year or month intervals then the returned
@@ -134,6 +140,13 @@ class CORE_EXPORT QgsTemporalUtils
     //! Contains settings relating to exporting animations
     struct AnimationExportSettings
     {
+        /**
+         * Animation mode.
+         *
+         * \since QGIS 4.4
+         */
+        Qgis::TemporalNavigationMode animationMode = Qgis::TemporalNavigationMode::Animated;
+
         //! Dictates the overall temporal range of the animation.
         QgsDateTimeRange animationRange;
 
@@ -146,6 +159,13 @@ class CORE_EXPORT QgsTemporalUtils
        * \since QGIS 4.0
        */
         bool temporalRangeCumulative = false;
+
+        /**
+         * Total frame count, for Qgis::TemporalNavigationMode::Movie mode only.
+         *
+         * \since QGIS 4.4
+         */
+        long long totalMovieFrames = 0;
 
         //! Destination directory for created image files.
         QString outputDirectory;

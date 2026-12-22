@@ -24,6 +24,7 @@
 #include "qgsfeature3dhandler_p.h"
 #include "qgsrulebasedchunkloader_p.h"
 #include "qgsvectorlayer.h"
+#include "qgsvectorlayer3drenderer.h"
 #include "qgsxmlutils.h"
 
 #include <QString>
@@ -38,11 +39,11 @@ QgsAbstract3DRenderer *QgsRuleBased3DRendererMetadata::createRenderer( QDomEleme
 {
   QDomElement rulesElem = elem.firstChildElement( u"rules"_s );
 
-  QgsRuleBased3DRenderer::Rule *root = QgsRuleBased3DRenderer::Rule::create( rulesElem, context );
+  std::unique_ptr<QgsRuleBased3DRenderer::Rule> root = QgsRuleBased3DRenderer::Rule::create( rulesElem, context );
   if ( !root )
     return nullptr;
 
-  QgsRuleBased3DRenderer *r = new QgsRuleBased3DRenderer( root );
+  QgsRuleBased3DRenderer *r = new QgsRuleBased3DRenderer( root.release() );
   r->readXml( elem, context );
   return r;
 }
@@ -167,20 +168,20 @@ QgsRuleBased3DRenderer::Rule *QgsRuleBased3DRenderer::Rule::findRuleByKey( const
   return nullptr;
 }
 
-QgsRuleBased3DRenderer::Rule *QgsRuleBased3DRenderer::Rule::clone() const
+std::unique_ptr<QgsRuleBased3DRenderer::Rule> QgsRuleBased3DRenderer::Rule::clone() const
 {
   QgsAbstract3DSymbol *symbol = mSymbol.get() ? mSymbol->clone() : nullptr;
-  Rule *newrule = new Rule( symbol, mFilterExp, mDescription );
+  auto newrule = std::make_unique<Rule>( symbol, mFilterExp, mDescription );
   newrule->setActive( mIsActive );
   // clone children
   for ( Rule *rule : std::as_const( mChildren ) )
-    newrule->appendChild( rule->clone() );
+    newrule->appendChild( rule->clone().release() );
   return newrule;
 }
 
-QgsRuleBased3DRenderer::Rule *QgsRuleBased3DRenderer::Rule::create( const QDomElement &ruleElem, const QgsReadWriteContext &context )
+std::unique_ptr<QgsRuleBased3DRenderer::Rule> QgsRuleBased3DRenderer::Rule::create( const QDomElement &ruleElem, const QgsReadWriteContext &context )
 {
-  QgsAbstract3DSymbol *symbol = nullptr;
+  std::unique_ptr<QgsAbstract3DSymbol> symbol;
   QDomElement elemSymbol = ruleElem.firstChildElement( u"symbol"_s );
   if ( !elemSymbol.isNull() )
   {
@@ -193,7 +194,7 @@ QgsRuleBased3DRenderer::Rule *QgsRuleBased3DRenderer::Rule::create( const QDomEl
   QString filterExp = ruleElem.attribute( u"filter"_s );
   QString description = ruleElem.attribute( u"description"_s );
   QString ruleKey = ruleElem.attribute( u"key"_s );
-  Rule *rule = new Rule( symbol, filterExp, description );
+  auto rule = std::make_unique<Rule>( symbol.release(), filterExp, description );
 
   if ( !ruleKey.isEmpty() )
     rule->mRuleKey = ruleKey;
@@ -203,10 +204,10 @@ QgsRuleBased3DRenderer::Rule *QgsRuleBased3DRenderer::Rule::create( const QDomEl
   QDomElement childRuleElem = ruleElem.firstChildElement( u"rule"_s );
   while ( !childRuleElem.isNull() )
   {
-    Rule *childRule = create( childRuleElem, context );
+    std::unique_ptr<Rule> childRule = create( childRuleElem, context );
     if ( childRule )
     {
-      rule->appendChild( childRule );
+      rule->appendChild( childRule.release() );
     }
     else
     {
@@ -361,13 +362,11 @@ QgsRuleBased3DRenderer::QgsRuleBased3DRenderer( QgsRuleBased3DRenderer::Rule *ro
 {}
 
 QgsRuleBased3DRenderer::~QgsRuleBased3DRenderer()
-{
-  delete mRootRule;
-}
+{}
 
 QgsRuleBased3DRenderer *QgsRuleBased3DRenderer::clone() const
 {
-  Rule *rootRule = mRootRule->clone();
+  std::unique_ptr<Rule> rootRule = mRootRule->clone();
 
   // normally with clone() the individual rules get new keys (UUID), but here we want to keep
   // the tree of rules intact, so that other components that may use the rule keys work nicely (e.g. map themes)
@@ -378,7 +377,7 @@ QgsRuleBased3DRenderer *QgsRuleBased3DRenderer::clone() const
   for ( int i = 0; i < origDescendants.count(); ++i )
     clonedDescendants[i]->setRuleKey( origDescendants[i]->ruleKey() );
 
-  QgsRuleBased3DRenderer *r = new QgsRuleBased3DRenderer( rootRule );
+  QgsRuleBased3DRenderer *r = new QgsRuleBased3DRenderer( rootRule.release() );
   copyBaseProperties( r );
   return r;
 }
@@ -390,7 +389,7 @@ Qt3DCore::QEntity *QgsRuleBased3DRenderer::createEntity( Qgs3DMapSettings *map )
   if ( !vl )
     return nullptr;
 
-  return new QgsRuleBasedChunkedEntity( map, vl, Qgs3DUtils::MINIMUM_VECTOR_Z_ESTIMATE, Qgs3DUtils::MAXIMUM_VECTOR_Z_ESTIMATE, tilingSettings(), mRootRule );
+  return new QgsRuleBasedChunkedEntity( map, vl, Qgs3DUtils::MINIMUM_VECTOR_Z_ESTIMATE, Qgs3DUtils::MAXIMUM_VECTOR_Z_ESTIMATE, tilingSettings(), mRootRule.get() );
 }
 
 void QgsRuleBased3DRenderer::writeXml( QDomElement &elem, const QgsReadWriteContext &context ) const
@@ -409,4 +408,32 @@ void QgsRuleBased3DRenderer::readXml( const QDomElement &elem, const QgsReadWrit
   readXmlBaseProperties( elem, context );
 
   // root rule is read before class constructed
+}
+
+std::unique_ptr<QgsRuleBased3DRenderer> QgsRuleBased3DRenderer::convertFromRenderer( const QgsAbstractVectorLayer3DRenderer *renderer, QgsVectorLayer * )
+{
+  std::unique_ptr< QgsRuleBased3DRenderer > r;
+  if ( renderer->type() == "rulebased"_L1 )
+  {
+    r.reset( dynamic_cast<const QgsRuleBased3DRenderer *>( renderer )->clone() );
+  }
+  else if ( renderer->type() == "vector"_L1 )
+  {
+    const QgsVectorLayer3DRenderer *singleSymbolRenderer = dynamic_cast<const QgsVectorLayer3DRenderer *>( renderer );
+    if ( !singleSymbolRenderer )
+      return nullptr;
+
+    std::unique_ptr< QgsAbstract3DSymbol > origSymbol( singleSymbolRenderer->symbol()->clone() );
+    auto rootRule = std::make_unique< Rule >( nullptr );
+    rootRule->appendChild( new Rule( origSymbol.release() ) );
+
+    r = std::make_unique< QgsRuleBased3DRenderer >( rootRule.release() );
+  }
+
+  if ( r )
+  {
+    renderer->copyBaseProperties( r.get() );
+  }
+
+  return r;
 }

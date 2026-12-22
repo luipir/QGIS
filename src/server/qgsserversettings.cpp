@@ -357,15 +357,8 @@ void QgsServerSettings::initSettings()
   }
 
   {
-    const Setting sApplicationName = {
-      QgsServerSettingsEnv::QGIS_SERVER_APPLICATION_NAME,
-      QgsServerSettingsEnv::DEFAULT_VALUE,
-      u"The QGIS Server application name"_s,
-      u"/qgis/application_full_name"_s,
-      QMetaType::Type::QString,
-      QVariant( QgsApplication::applicationFullName() ),
-      QVariant()
-    };
+    const Setting sApplicationName
+      = { QgsServerSettingsEnv::QGIS_SERVER_APPLICATION_NAME, QgsServerSettingsEnv::DEFAULT_VALUE, u"The QGIS Server application name"_s, u"app/full-name"_s, QMetaType::Type::QString, QVariant( QgsApplication::applicationFullName() ), QVariant() };
     mSettings[sApplicationName.envVar] = sApplicationName;
   }
 
@@ -466,12 +459,12 @@ void QgsServerSettings::prioritize( const QMap<QgsServerSettingsEnv::EnvVar, QSt
       varValue.setValue( envIt.value() );
     }
 
-    if ( !QgsVariantUtils::isNull( varValue ) && varValue.canConvert( settingIt->type ) )
+    if ( !QgsVariantUtils::isNull( varValue ) && varValue.canConvert( QMetaType( settingIt->type ) ) )
     {
       settingIt->val = varValue;
       settingIt->src = QgsServerSettingsEnv::ENVIRONMENT_VARIABLE;
     }
-    else if ( !settingIt->iniKey.isEmpty() && QSettings().contains( settingIt->iniKey ) && QSettings().value( settingIt->iniKey ).canConvert( settingIt->type ) )
+    else if ( !settingIt->iniKey.isEmpty() && QSettings().contains( settingIt->iniKey ) && QSettings().value( settingIt->iniKey ).canConvert( QMetaType( settingIt->type ) ) )
     {
       settingIt->val = QSettings().value( settingIt->iniKey );
       settingIt->src = QgsServerSettingsEnv::INI_FILE;

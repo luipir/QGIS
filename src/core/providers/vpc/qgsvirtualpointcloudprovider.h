@@ -30,6 +30,8 @@
 class QgsCopcPointCloudIndex;
 class QgsRemoteCopcPointCloudIndex;
 
+class QTimer;
+
 class CORE_EXPORT QgsVirtualPointCloudProvider : public QgsPointCloudDataProvider
 {
     Q_OBJECT
@@ -55,16 +57,16 @@ class CORE_EXPORT QgsVirtualPointCloudProvider : public QgsPointCloudDataProvide
     PointCloudIndexGenerationState indexingState() override { return PointCloudIndexGenerationState::Indexed; }
     QgsGeometry polygonBounds() const override;
     QVector<QgsPointCloudSubIndex> subIndexes() override { return mSubLayers; }
-    void loadSubIndex( int i ) override;
+    void loadSubIndex( int i, bool emitDataChanged = false ) override;
     bool setSubsetString( const QString &subset, bool updateFeatureCount = false ) override;
     QgsPointCloudRenderer *createRenderer( const QVariantMap &configuration = QVariantMap() ) const override SIP_FACTORY;
     bool renderInPreview( const QgsDataProvider::PreviewContext & ) override { return false; }
 
     /**
-     * Returns pointer to the overview index. May be NULLPTR if it doesn't exist.
-     * \since QGIS 3.42
+     * Returns a list of all overview indexes.
+     * \since QGIS 4.2
      */
-    QgsPointCloudIndex overview() const { return mOverview; }
+    QVector<QgsPointCloudIndex> overviews() const { return mOverviews; }
 
     /**
      * Returns the calculated average width of point clouds.
@@ -88,16 +90,36 @@ class CORE_EXPORT QgsVirtualPointCloudProvider : public QgsPointCloudDataProvide
      */
     bool containsUnsupportedFiles() const { return mContainsUnsupportedFiles; }
 
+    /**
+     * Returns a list of file extensions supported for virtual point cloud (VPC) files.
+     *
+     * \see defaultVpcExtension()
+     * \since QGIS 4.4
+     */
+    static QStringList supportedVpcExtensions();
+
+    /**
+     * Returns the default file extension for virtual point cloud (VPC) files.
+     *
+     * \see supportedVpcExtensions()
+     * \since QGIS 4.4
+     */
+    static QString defaultVpcExtension();
+
   signals:
     void subIndexLoaded( int i );
 
   private:
     void parseFile();
+    QByteArray readFileContents( const QString &path );
     void populateAttributeCollection( QSet<QString> names );
+    void onFinishedLoadingSubIndex( int i );
     QVector<QgsPointCloudSubIndex> mSubLayers;
     std::unique_ptr<QgsGeometry> mPolygonBounds;
     QgsPointCloudAttributeCollection mAttributes;
-    QgsPointCloudIndex mOverview = QgsPointCloudIndex( nullptr );
+    QVector<QgsPointCloudIndex> mOverviews;
+    QTimer *mSubIndexLoadedRefreshTimer = nullptr; // owned and parented to this
+    QSet<int> mSubLayersBeingLoaded;
 
     double mRedMax = std::numeric_limits<double>::lowest();
     double mGreenMax = std::numeric_limits<double>::lowest();
@@ -130,6 +152,7 @@ class QgsVirtualPointCloudProviderMetadata : public QgsProviderMetadata
     QString filters( Qgis::FileFilterType type ) override;
     ProviderCapabilities providerCapabilities() const override;
     QList< Qgis::LayerType > supportedLayerTypes() const override;
+    static bool isVpcFileName( const QString &name );
 };
 
 ///@endcond

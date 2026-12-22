@@ -139,11 +139,24 @@ QgsAppGpsDigitizing::QgsAppGpsDigitizing( QgsAppGpsConnection *connection, QgsMa
 
   mCanvasToWgs84Transform = QgsCoordinateTransform( mCanvas->mapSettings().destinationCrs(), mWgs84CRS, QgsProject::instance() );
   connect( mCanvas, &QgsMapCanvas::destinationCrsChanged, this, [this] {
-    mCanvasToWgs84Transform = QgsCoordinateTransform( mCanvas->mapSettings().destinationCrs(), mWgs84CRS, QgsProject::instance() );
+    if ( mCanvas->mapSettings().destinationCrs().isEarthCrs() )
+    {
+      mCanvasToWgs84Transform = QgsCoordinateTransform( mCanvas->mapSettings().destinationCrs(), mWgs84CRS, QgsProject::instance() );
+    }
+    else
+    {
+      if ( mConnection->isConnected() )
+      {
+        mConnection->disconnectGps();
+      }
+    }
   } );
   connect( QgsProject::instance(), &QgsProject::transformContextChanged, this, [this] {
     setTransformContext( QgsProject::instance()->transformContext() );
-    mCanvasToWgs84Transform = QgsCoordinateTransform( mCanvas->mapSettings().destinationCrs(), mWgs84CRS, transformContext() );
+    if ( mCanvas->mapSettings().destinationCrs().isEarthCrs() )
+    {
+      mCanvasToWgs84Transform = QgsCoordinateTransform( mCanvas->mapSettings().destinationCrs(), mWgs84CRS, transformContext() );
+    }
   } );
   setTransformContext( QgsProject::instance()->transformContext() );
 
@@ -330,12 +343,15 @@ void QgsAppGpsDigitizing::createFeature()
   QgsFeature f;
   f.setGeometry( geometryLayerCrs );
 
+  QgsVectorLayerToolsContext context;
+
   switch ( vlayer->geometryType() )
   {
     case Qgis::GeometryType::Point:
     {
       QgsFeatureAction action( tr( "Feature Added" ), f, vlayer, QUuid(), -1, this );
-      const QgsFeatureAction::AddFeatureResult result = action.addFeature( attrMap );
+
+      const QgsFeatureAction::AddFeatureResult result = action.addFeature( context, attrMap );
       switch ( result )
       {
         case QgsFeatureAction::AddFeatureResult::Success:
@@ -374,7 +390,7 @@ void QgsAppGpsDigitizing::createFeature()
 
       QgsFeatureAction action( tr( "Feature added" ), f, vlayer, QUuid(), -1, this );
 
-      const QgsFeatureAction::AddFeatureResult result = action.addFeature( attrMap );
+      const QgsFeatureAction::AddFeatureResult result = action.addFeature( context, attrMap );
       switch ( result )
       {
         case QgsFeatureAction::AddFeatureResult::Success:

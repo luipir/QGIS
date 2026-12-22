@@ -69,6 +69,7 @@
 #include "qgsplotregistry.h"
 #include "qgspluginlayerregistry.h"
 #include "qgspointcloudrendererregistry.h"
+#include "qgsprocessingdefaultstyleregistry.h"
 #include "qgsprofilesourceregistry.h"
 #include "qgsproject.h"
 #include "qgsprojectstorageregistry.h"
@@ -131,6 +132,14 @@
 
 using namespace Qt::StringLiterals;
 
+const QgsSettingsEntryString *QgsApplication::settingsApplicationFullName = new QgsSettingsEntryString( u"full-name"_s, QgsSettingsTree::sTreeApp, QString() );
+
+const QgsSettingsEntryStringList *QgsApplication::settingsSkippedGdalDrivers = new QgsSettingsEntryStringList( u"skip-drivers"_s, QgsSettingsTree::sTreeGdal, QStringList() );
+
+QgsSettingsTreeNamedListNode *QgsApplication::sTreeCustomVariables = QgsSettingsTree::sTreeApp->createNamedListNode( u"variables"_s );
+const QgsSettingsEntryVariant *QgsApplication::settingsCustomVariable
+  = new QgsSettingsEntryVariant( u"value"_s, sTreeCustomVariables, QVariant(), u"User-defined custom application variable, keyed by variable name. Available as @-prefixed variables in expressions."_s );
+
 const QgsSettingsEntryString *QgsApplication::settingsLocaleUserLocale = new QgsSettingsEntryString( u"userLocale"_s, QgsSettingsTree::sTreeLocale, QString() );
 
 const QgsSettingsEntryBool *QgsApplication::settingsLocaleOverrideFlag = new QgsSettingsEntryBool( u"overrideFlag"_s, QgsSettingsTree::sTreeLocale, false );
@@ -140,6 +149,10 @@ const QgsSettingsEntryString *QgsApplication::settingsLocaleGlobalLocale = new Q
 const QgsSettingsEntryBool *QgsApplication::settingsLocaleShowGroupSeparator = new QgsSettingsEntryBool( u"showGroupSeparator"_s, QgsSettingsTree::sTreeLocale, false );
 
 const QgsSettingsEntryStringList *QgsApplication::settingsSearchPathsForSVG = new QgsSettingsEntryStringList( u"searchPathsForSVG"_s, QgsSettingsTree::sTreeSvg, QStringList() );
+
+// The default template directory depends on the active profile, which is not known now, so we use an empty default,
+// and it will be handled later on by the getter QgsApplication::projectTemplatePaths.
+const QgsSettingsEntryStringList *QgsApplication::settingsProjectTemplatePaths = new QgsSettingsEntryStringList( u"projectTemplatePaths"_s, QgsSettingsTree::sTreeProject, QStringList() );
 
 const QgsSettingsEntryString *QgsApplication::settingsNullRepresentation = new QgsSettingsEntryString( u"null-value"_s, QgsSettingsTree::sTreeQgis, u"NULL"_s );
 
@@ -345,6 +358,7 @@ void registerMetaTypes()
   qRegisterMetaType<QgsProcessingModelChildParameterSource>( "QgsProcessingModelChildParameterSource" );
   qRegisterMetaType<QgsRemappingSinkDefinition>( "QgsRemappingSinkDefinition" );
   qRegisterMetaType<QgsProcessingModelChildDependency>( "QgsProcessingModelChildDependency" );
+  qRegisterMetaType<QgsProcessingModelChildAlgorithmResult>( "QgsProcessingModelChildAlgorithmResult" );
   qRegisterMetaType<QgsTextFormat>( "QgsTextFormat" );
   qRegisterMetaType<QPainter::CompositionMode>( "QPainter::CompositionMode" );
   qRegisterMetaType<QgsDateTimeRange>( "QgsDateTimeRange" );
@@ -549,8 +563,24 @@ void QgsApplication::init( QString profileFolder )
   // so we read actual value in main.cpp
   ABISYM( sMaxThreads ) = -1;
 
+  // initialize built in expression functions upfront. While the expression engine API is setup
+  // in such a way that these will be lazy loaded on first use, manually pre-loading them on the main
+  // thread while nothing else is happening avoids ANY potential thread-safety issues with the lazy loading.
+  // This is cheap to call anyway, so there's no harm in being overly vigilant...
+  ( void ) QgsExpression::getFunctionsSnapshot();
+
+  // trigger creation of default style, but defer initialization until
+  // it's actually required
+  // The default style creation should be done before instantiating the QgsProject singleton
+  QgsStyle *defaultStyle = QgsStyle::defaultStyle( false );
+  if ( !members()->mStyleModel )
+    members()->mStyleModel = std::make_unique<QgsStyleModel>( defaultStyle );
+
   {
     QgsScopedRuntimeProfile profile( tr( "Load color schemes" ) );
+    // TODO QGIS 5.0 - remove the default inclusion of the project instance
+    // the default inclusion of the project instance ensures that the "Project colors" scheme is available as it was before
+    colorSchemeRegistry()->setProject( QgsProject::instance() ); // skip-keyword-check
     colorSchemeRegistry()->addDefaultSchemes();
     colorSchemeRegistry()->initStyleScheme();
   }
@@ -560,11 +590,7 @@ void QgsApplication::init( QString profileFolder )
     bookmarkManager()->initialize( QgsApplication::qgisSettingsDirPath() + "/bookmarks.xml" );
   }
 
-  // trigger creation of default style, but defer initialization until
-  // it's actually required
-  QgsStyle *defaultStyle = QgsStyle::defaultStyle( false );
-  if ( !members()->mStyleModel )
-    members()->mStyleModel = std::make_unique<QgsStyleModel>( defaultStyle );
+  QgsApplication::processingRegistry()->defaultStyleRegistry()->loadStyles();
 
   ABISYM( mInitialized ) = true;
 }
@@ -606,7 +632,7 @@ void QgsApplication::installTranslators()
      * the About, Preferences and Quit items to the Mac Application menu.
      * These items must be translated identically in both qt_ and qgis_ files.
      */
-    QString qtTranslationsPath = QLibraryInfo::location( QLibraryInfo::TranslationsPath );
+    QString qtTranslationsPath = QLibraryInfo::path( QLibraryInfo::TranslationsPath );
 #ifdef __MINGW32__
     QString prefix = QDir( QString( "%1/../" ).arg( QApplication::applicationDirPath() ) ).absolutePath();
     qtTranslationsPath = prefix + qtTranslationsPath.mid( QLibraryInfo::location( QLibraryInfo::PrefixPath ).length() );
@@ -993,8 +1019,8 @@ QCursor QgsApplication::getThemeCursor( Cursor cursor )
       activeY = 6;
       break;
     case Sampler:
-      activeX = 5;
-      activeY = 5;
+      activeX = 0;
+      activeY = 0;
       name = u"mSampler.svg"_s;
       break;
       // No default
@@ -1008,7 +1034,7 @@ QCursor QgsApplication::getThemeCursor( Cursor cursor )
   if ( !icon.isNull() )
   {
     // Apply scaling
-    float scale = Qgis::UI_SCALE_FACTOR * QgsApplication::fontMetrics().height() / 32.0;
+    float scale = Qgis::UI_SCALE_FACTOR * QFontMetricsF( QgsApplication::font() ).height() / 32.0;
     cursorIcon = QCursor( icon.pixmap( std::ceil( scale * 32 ), std::ceil( scale * 32 ) ), std::ceil( scale * activeX ), std::ceil( scale * activeY ) );
   }
   if ( app )
@@ -1093,7 +1119,11 @@ QString QgsApplication::resolvePkgPath()
     prefixPath = dir.absolutePath();
 #else
 
-#if defined( Q_OS_MACOS )
+#if defined( Q_OS_MACOS ) && defined( QGIS_MAC_BUNDLE )
+    // Go from QGIS.app/Contents/MacOS to the bundle root, like QgsApplication::init() does
+    QDir dir( appPath + "/../.."_L1 );
+    prefixPath = dir.absolutePath();
+#elif defined( Q_OS_MACOS )
     prefixPath = appPath;
 #elif defined( Q_OS_WIN )
     prefixPath = appPath;
@@ -1193,7 +1223,7 @@ void QgsApplication::setUITheme( const QString &themeName )
   {
     // apply OS-specific UI scale factor to stylesheet's em values
     int index = 0;
-    const static QRegularExpression regex( u"(?<=[\\s:])([0-9\\.]+)(?=em)"_s );
+    const thread_local QRegularExpression regex( u"(?<=[\\s:])([0-9\\.]+)(?=em)"_s );
     QRegularExpressionMatch match = regex.match( styledata, index );
     while ( match.hasMatch() )
     {
@@ -1301,11 +1331,11 @@ QString QgsApplication::srsDatabaseFilePath()
 {
   if ( ABISYM( mRunningFromBuildDir ) )
   {
-    QString tempCopy = QDir::tempPath() + "/srs6.db";
+    QString tempCopy = QDir::tempPath() + "/srs.db";
 
     if ( !QFile( tempCopy ).exists() )
     {
-      QFile f( buildSourcePath() + "/resources/srs6.db" );
+      QFile f( buildSourcePath() + "/resources/srs.db" );
       if ( !f.copy( tempCopy ) )
       {
         qFatal( "Could not create temporary copy" );
@@ -1318,6 +1348,31 @@ QString QgsApplication::srsDatabaseFilePath()
   {
     return pkgDataPath() + u"/resources/srs.db"_s;
   }
+}
+
+void QgsApplication::setProjectTemplatePaths( const QStringList &projectTemplatePaths )
+{
+  settingsProjectTemplatePaths->setValue( projectTemplatePaths );
+}
+
+QStringList QgsApplication::projectTemplatePaths()
+{
+  QStringList configuredPaths = settingsProjectTemplatePaths->valueWithDefaultOverride( QgsApplication::defaultProjectTemplatePaths() );
+
+  // Normalize the paths and avoid duplicates
+  QStringList paths;
+  for ( const QString &configuredPath : std::as_const( configuredPaths ) )
+  {
+    const QString path = QDir::cleanPath( QDir( configuredPath ).absolutePath() );
+    if ( !paths.contains( path ) )
+      paths.append( path );
+  }
+  return paths;
+}
+
+QStringList QgsApplication::defaultProjectTemplatePaths()
+{
+  return { qgisSettingsDirPath() + u"/project_templates"_s };
 }
 
 void QgsApplication::setSvgPaths( const QStringList &svgPaths )
@@ -1499,8 +1554,11 @@ QString QgsApplication::applicationFullName()
     return *sApplicationFullName();
 
   //last resort
-  QgsSettings settings;
-  *sApplicationFullName() = settings.value( u"/qgis/application_full_name"_s, u"%1 %2"_s.arg( applicationName(), platform() ) ).toString();
+  const QString storedFullName = settingsApplicationFullName->value();
+  if ( !storedFullName.isEmpty() )
+    *sApplicationFullName() = storedFullName;
+  else
+    *sApplicationFullName() = u"%1 %2"_s.arg( applicationName(), platform() );
   return *sApplicationFullName();
 }
 
@@ -2017,32 +2075,14 @@ void QgsApplication::setSkippedGdalDrivers( const QStringList &skippedGdalDriver
   *sGdalSkipList() = skippedGdalDrivers;
   *sDeferredSkippedGdalDrivers() = deferredSkippedGdalDrivers;
 
-  QgsSettings settings;
-  settings.setValue( u"gdal/skipDrivers"_s, skippedGdalDrivers.join( ','_L1 ) );
+  settingsSkippedGdalDrivers->setValue( skippedGdalDrivers );
 
   applyGdalSkippedDrivers();
 }
 
 void QgsApplication::registerGdalDriversFromSettings()
 {
-  QgsSettings settings;
-  QString joinedList, delimiter;
-  if ( settings.contains( u"gdal/skipDrivers"_s ) )
-  {
-    joinedList = settings.value( u"gdal/skipDrivers"_s, QString() ).toString();
-    delimiter = u","_s;
-  }
-  else
-  {
-    joinedList = settings.value( u"gdal/skipList"_s, QString() ).toString();
-    delimiter = u" "_s;
-  }
-  QStringList myList;
-  if ( !joinedList.isEmpty() )
-  {
-    myList = joinedList.split( delimiter );
-  }
-  *sGdalSkipList() = myList;
+  *sGdalSkipList() = settingsSkippedGdalDrivers->value();
   applyGdalSkippedDrivers();
 }
 
@@ -2102,18 +2142,12 @@ void QgsApplication::copyPath( const QString &src, const QString &dst )
 
 QVariantMap QgsApplication::customVariables()
 {
-  //read values from QgsSettings
-  QgsSettings settings;
-
   QVariantMap variables;
 
-  //check if settings contains any variables
-  settings.beginGroup( "variables" );
-  QStringList childKeys = settings.childKeys();
-  for ( QStringList::const_iterator it = childKeys.constBegin(); it != childKeys.constEnd(); ++it )
+  const QStringList names = sTreeCustomVariables->items();
+  for ( const QString &name : names )
   {
-    QString name = *it;
-    variables.insert( name, settings.value( name ) );
+    variables.insert( name, settingsCustomVariable->value( name ) );
   }
 
   return variables;
@@ -2121,14 +2155,10 @@ QVariantMap QgsApplication::customVariables()
 
 void QgsApplication::setCustomVariables( const QVariantMap &variables )
 {
-  QgsSettings settings;
-
-  QVariantMap::const_iterator it = variables.constBegin();
-  settings.beginGroup( "variables" );
-  settings.remove( "" );
-  for ( ; it != variables.constEnd(); ++it )
+  sTreeCustomVariables->deleteAllItems();
+  for ( auto it = variables.constBegin(); it != variables.constEnd(); ++it )
   {
-    settings.setValue( it.key(), it.value() );
+    settingsCustomVariable->setValue( it.value(), { it.key() } );
   }
 
   emit instance() -> customVariablesChanged();
@@ -2136,10 +2166,7 @@ void QgsApplication::setCustomVariables( const QVariantMap &variables )
 
 void QgsApplication::setCustomVariable( const QString &name, const QVariant &value )
 {
-  // save variable to settings
-  QgsSettings settings;
-
-  settings.setValue( u"variables/"_s + name, value );
+  settingsCustomVariable->setValue( value, { name } );
 
   emit instance() -> customVariablesChanged();
 }

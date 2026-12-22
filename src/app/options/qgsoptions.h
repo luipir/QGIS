@@ -46,20 +46,6 @@ class APP_EXPORT QgsOptions : public QgsOptionsDialogBase, private Ui::QgsOption
     Q_OBJECT
   public:
     /**
-     * Behavior to use when encountering a layer with an unknown CRS
-     * \since QGIS 3.10
-     */
-    enum UnknownLayerCrsBehavior
-    {
-      NoAction = 0,         //!< Take no action and leave as unknown CRS
-      PromptUserForCrs = 1, //!< User is prompted for a CRS choice
-      UseProjectCrs = 2,    //!< Copy the current project's CRS
-      UseDefaultCrs = 3,    //!< Use the default layer CRS set via QGIS options
-    };
-    Q_ENUM( UnknownLayerCrsBehavior )
-
-
-    /**
      * Constructor
      * \param parent Parent widget (usually a QgisApp)
      * \param name name for the widget
@@ -81,8 +67,9 @@ class APP_EXPORT QgsOptions : public QgsOptionsDialogBase, private Ui::QgsOption
     void cbxProjectDefaultNew_toggled( bool checked );
     void setCurrentProjectDefault();
     void resetProjectDefault();
-    void browseTemplateFolder();
-    void resetTemplateFolder();
+    void addProjectTemplatePath();
+    void removeProjectTemplatePath();
+    void resetProjectTemplatePath();
     //! Slot called when user chooses to change the default 'on the fly' projection.
     void leLayerGlobalCrs_crsChanged( const QgsCoordinateReferenceSystem &crs );
     void lstRasterDrivers_itemDoubleClicked( QTreeWidgetItem *item, int column );
@@ -104,7 +91,7 @@ class APP_EXPORT QgsOptions : public QgsOptionsDialogBase, private Ui::QgsOption
     /**
      * Slot to handle when type of project to open after launch is changed
      */
-    void mProjectOnLaunchCmbBx_currentIndexChanged( int indx );
+    void mProjectOnLaunchCmbBx_currentIndexChanged( int idx );
 
     //! Slot to choose path to project to open after launch
     void selectProjectOnLaunch();
@@ -248,8 +235,6 @@ class APP_EXPORT QgsOptions : public QgsOptionsDialogBase, private Ui::QgsOption
   private slots:
     void removeLocalizedDataPath();
     void addLocalizedDataPath();
-    void moveLocalizedDataPathUp();
-    void moveLocalizedDataPathDown();
     void alwaysUseDecimalPointChanged( bool checked );
     void addTrustedProject();
     void removeTrustedProject();

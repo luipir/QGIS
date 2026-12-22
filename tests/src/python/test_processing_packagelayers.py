@@ -15,7 +15,6 @@ import unittest
 
 from osgeo import ogr, osr
 from processing.core.Processing import Processing
-from processing.gui.AlgorithmExecutor import execute
 from qgis.analysis import QgsNativeAlgorithms
 from qgis.core import (
     QgsApplication,
@@ -29,7 +28,7 @@ from qgis.core import (
     QgsSettings,
     QgsVectorLayer,
 )
-from qgis.PyQt.QtCore import QCoreApplication, QTemporaryDir
+from qgis.PyQt.QtCore import QTemporaryDir
 from qgis.testing import QgisTestCase, start_app
 
 start_app()
@@ -57,10 +56,6 @@ class TestPackageLayers(QgisTestCase):
     def setUpClass(cls):
         """Run before all tests"""
         super().setUpClass()
-        QCoreApplication.setOrganizationName("QGIS_Test")
-        QCoreApplication.setOrganizationDomain("QGIS_TestPyQgsPackageLayers.com")
-        QCoreApplication.setApplicationName("QGIS_TestPyQgsPackageLayers")
-        QgsSettings().clear()
         Processing.initialize()
         QgsApplication.processingRegistry().addProvider(QgsNativeAlgorithms())
         cls.registry = QgsApplication.instance().processingRegistry()
@@ -271,8 +266,8 @@ class TestPackageLayers(QgisTestCase):
             feedback = ConsoleFeedBack()
             context = QgsProcessingContext()
             context.setProject(QgsProject.instance())
-            # Note: the following returns true also in case of errors ...
-            self.assertTrue(execute(alg, parameters, context, feedback))
+            results, ok = alg.run(parameters, context, feedback)
+            self.assertTrue(ok)
             # ... so we check the log
             self.assertEqual(feedback._errors, [])
 
@@ -321,8 +316,8 @@ class TestPackageLayers(QgisTestCase):
             feedback = ConsoleFeedBack()
             context = QgsProcessingContext()
             context.setProject(QgsProject.instance())
-            # Note: the following returns true also in case of errors ...
-            self.assertTrue(execute(alg, parameters, context, feedback))
+            results, ok = alg.run(parameters, context, feedback)
+            self.assertTrue(ok)
             # ... so we check the log
             self.assertEqual(feedback._errors, [])
 
@@ -395,8 +390,8 @@ class TestPackageLayers(QgisTestCase):
             feedback = ConsoleFeedBack()
             context = QgsProcessingContext()
             context.setProject(QgsProject.instance())
-            # Note: the following returns true also in case of errors ...
-            self.assertTrue(execute(alg, parameters, context, feedback))
+            results, ok = alg.run(parameters, context, feedback)
+            self.assertTrue(ok)
             # ... so we check the log
             self.assertEqual(feedback._errors, [])
 
@@ -479,8 +474,8 @@ class TestPackageLayers(QgisTestCase):
             feedback = ConsoleFeedBack()
             context = QgsProcessingContext()
             context.setProject(QgsProject.instance())
-            # Note: the following returns true also in case of errors ...
-            self.assertTrue(execute(alg, parameters, context, feedback))
+            results, ok = alg.run(parameters, context, feedback)
+            self.assertTrue(ok)
             # ... so we check the log
             self.assertEqual(feedback._errors, [])
 

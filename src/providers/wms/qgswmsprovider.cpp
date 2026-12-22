@@ -38,6 +38,7 @@
 #include "qgsgml.h"
 #include "qgsgmlschema.h"
 #include "qgslogger.h"
+#include "qgsmaplayerutils.h"
 #include "qgsmapsettings.h"
 #include "qgsmbtiles.h"
 #include "qgsmessagelog.h"
@@ -112,7 +113,7 @@ struct LessThanTileRequest
 };
 
 
-QgsWmsProvider::QgsWmsProvider( QString const &uri, const ProviderOptions &options, const QgsWmsCapabilities *capabilities )
+QgsWmsProvider::QgsWmsProvider( const QString &uri, const ProviderOptions &options, const QgsWmsCapabilities *capabilities )
   : QgsRasterDataProvider( uri, options )
   , mHttpGetLegendGraphicResponse( nullptr )
   , mImageCrs( DEFAULT_LATLON_CRS )
@@ -132,6 +133,11 @@ QgsWmsProvider::QgsWmsProvider( QString const &uri, const ProviderOptions &optio
     appendError( ERR( tr( "Cannot parse URI" ) ) );
     return;
   }
+
+  // non for xyz sources, this tracks the actual resolved properties of the
+  // WMS provider (eg detected CRS when no crs was specified in the original source uri)
+  QgsDataSourceUri sourceUri;
+  sourceUri.setEncodedUri( uri );
 
   if ( !addLayers() )
     return;
@@ -206,6 +212,7 @@ QgsWmsProvider::QgsWmsProvider( QString const &uri, const ProviderOptions &optio
         if ( property.name == mSettings.mActiveSubLayers[0] )
         {
           mSettings.mCrsId = property.preferredAvailableCrs();
+          sourceUri.setParam( u"crs"_s, mSettings.mCrsId );
           break;
         }
       }
@@ -275,6 +282,22 @@ QgsWmsProvider::QgsWmsProvider( QString const &uri, const ProviderOptions &optio
   }
 
   mValid = true;
+
+  // this is very messy, but XYZ/mbtile providers don't use encoded URIs. So we'll only update the
+  // stored data source URI for non-xyz/mbtile sources. For now this is safe, as we've only got logic
+  // in place above to change the URI params for non-xyz/mbtile sources, but this will possibly need
+  // to be revised in future if that assumption changes...
+  if ( !mSettings.mXyz )
+  {
+    // update stored source URI string for provider, as we may have guessed parameters in the logic
+    // above (such as picking a CRS if it wasn't explicitly specified), and we need to ensure that
+    // the provider's URI string is a full representation of the state of the provider at the time
+    // these parameters were deduced (eg, to protect against the order of get capabilities CRSes changing,
+    // which would mean we pick a different default CRS, which would differ from the CRS stored at the
+    // MAP LAYER level, leading to a broken layer...)
+    setDataSourceUri( sourceUri.encodedUri() );
+  }
+
   QgsDebugMsgLevel( u"exiting constructor."_s, 4 );
 }
 
@@ -716,21 +739,23 @@ void QgsWmsProvider::fetchOtherResTiles(
     }
   }
 
+  const Qgis::RendererUsage rendererUsage( feedback ? feedback->renderContext().rendererUsage() : Qgis::RendererUsage::Unknown );
+
   // get URLs of tiles because their URLs are used as keys in the tile cache
   TilePositions tiles = qgis::setToList( tilesSet );
   TileRequests requests;
   switch ( tileMode )
   {
     case WMSC:
-      createTileRequestsWMSC( tmOther, tiles, requests );
+      createTileRequestsWMSC( tmOther, tiles, requests, rendererUsage );
       break;
 
     case WMTS:
-      createTileRequestsWMTS( tmOther, tiles, requests );
+      createTileRequestsWMTS( tmOther, tiles, requests, rendererUsage );
       break;
 
     case XYZ:
-      createTileRequestsXYZ( tmOther, tiles, requests, feedback );
+      createTileRequestsXYZ( tmOther, tiles, requests, rendererUsage );
       break;
   }
 
@@ -782,9 +807,9 @@ void QgsWmsProvider::fetchOtherResTiles(
   );
 }
 
-uint qHash( QgsWmsProvider::TilePosition tp )
+size_t qHash( QgsWmsProvider::TilePosition tp )
 {
-  return ( uint ) tp.col + ( ( uint ) tp.row << 16 );
+  return ( size_t ) tp.col + ( ( size_t ) tp.row << 16 );
 }
 
 static void _drawDebugRect( QPainter &p, const QRectF &rect, const QColor &color )
@@ -838,7 +863,8 @@ QImage QgsWmsProvider::draw( const QgsRectangle &viewExtent, int pixelWidth, int
   const int maxWidth { maxTileSize.width() };
   const int maxHeight { maxTileSize.height() };
 
-  if ( !mSettings.mTiled && pixelWidth <= maxWidth && pixelHeight <= maxHeight )
+  const bool requestedImageIsTooBig = ( pixelWidth > maxWidth || pixelHeight > maxHeight );
+  if ( !mSettings.mTiled && !requestedImageIsTooBig )
   {
     QUrl url = createRequestUrlWMS( viewExtent, pixelWidth, pixelHeight );
 
@@ -855,7 +881,7 @@ QImage QgsWmsProvider::draw( const QgsRectangle &viewExtent, int pixelWidth, int
     const QgsWmtsTileMatrix *tm = nullptr;
     std::unique_ptr<QgsWmtsTileMatrix> tempTm;
     enum QgsTileMode tileMode;
-    const bool drawCacheOnly = feedback && feedback->renderContext().testFlag( Qgis::RenderContextFlag::RenderPreviewJob ) && dataSourceUri().contains( u"openstreetmap.org"_s );
+    const bool drawCacheOnly = feedback && feedback->renderContext().testFlag( Qgis::RenderContextFlag::RenderPreviewJob ) && QgsMapLayerUtils::isOpenStreetMapUri( dataSourceUri(), u"wms"_s );
 
     if ( mSettings.mTiled )
     {
@@ -879,13 +905,13 @@ QImage QgsWmsProvider::draw( const QgsRectangle &viewExtent, int pixelWidth, int
 
       tileMode = mTileLayer->tileMode;
     }
-    else if ( ( mSettings.mMaxWidth != 0 && mSettings.mMaxHeight != 0 ) || pixelWidth > maxWidth || pixelHeight > maxHeight )
+    else if ( ( mSettings.mMaxWidth != 0 && mSettings.mMaxHeight != 0 ) || requestedImageIsTooBig )
     {
       int w = mSettings.mMaxWidth != 0 && mSettings.mMaxWidth < maxWidth ? mSettings.mMaxWidth : maxWidth;
       int h = mSettings.mMaxHeight != 0 && mSettings.mMaxHeight < maxHeight ? mSettings.mMaxHeight : maxHeight;
 
-      // this is an ordinary WMS server, but the user requested tiled approach
-      // so we will pretend it is a WMS-C server with just one tile matrix
+      // this is an ordinary WMS server, but the user requested tiled approach (or image is too big)
+      // so we will tile it ourselves. We pretend it is a WMS-C server with just one tile matrix
       tempTm = std::make_unique<QgsWmtsTileMatrix>();
       tempTm->topLeft = QgsPointXY( mLayerExtent.xMinimum(), mLayerExtent.yMaximum() );
       tempTm->tileWidth = w;
@@ -966,19 +992,21 @@ QImage QgsWmsProvider::draw( const QgsRectangle &viewExtent, int pixelWidth, int
       }
     }
 
+    const Qgis::RendererUsage rendererUsage( feedback ? feedback->renderContext().rendererUsage() : Qgis::RendererUsage::Unknown );
+
     TileRequests requests;
     switch ( tileMode )
     {
       case WMSC:
-        createTileRequestsWMSC( tm, tiles, requests );
+        createTileRequestsWMSC( tm, tiles, requests, rendererUsage );
         break;
 
       case WMTS:
-        createTileRequestsWMTS( tm, tiles, requests );
+        createTileRequestsWMTS( tm, tiles, requests, rendererUsage );
         break;
 
       case XYZ:
-        createTileRequestsXYZ( tm, tiles, requests, feedback );
+        createTileRequestsXYZ( tm, tiles, requests, rendererUsage );
         break;
 
       default:
@@ -1511,7 +1539,7 @@ QString QgsWmsProvider::calculateWmtsTimeDimensionValue() const
   return mTileLayer->defaultTimeDimensionValue;
 }
 
-void QgsWmsProvider::createTileRequestsWMSC( const QgsWmtsTileMatrix *tm, const QgsWmsProvider::TilePositions &tiles, QgsWmsProvider::TileRequests &requests )
+void QgsWmsProvider::createTileRequestsWMSC( const QgsWmtsTileMatrix *tm, const QgsWmsProvider::TilePositions &tiles, QgsWmsProvider::TileRequests &requests, Qgis::RendererUsage rendererUsage )
 {
   bool changeXY = mCaps.shouldInvertAxisOrientation( mImageCrs );
 
@@ -1568,13 +1596,13 @@ void QgsWmsProvider::createTileRequestsWMSC( const QgsWmtsTileMatrix *tm, const 
               .arg( qgsDoubleToString( bbox.xMinimum() ), qgsDoubleToString( bbox.yMinimum() ), qgsDoubleToString( bbox.xMaximum() ), qgsDoubleToString( bbox.yMaximum() ) );
 
     QgsDebugMsgLevel( u"tileRequest %1 %2/%3 (%4,%5): %6"_s.arg( mTileReqNo ).arg( i ).arg( tiles.count() ).arg( tile.row ).arg( tile.col ).arg( turl ), 2 );
-    requests << TileRequest( turl, tm->tileRect( tile.col, tile.row ), i );
+    requests << TileRequest( turl, tm->tileRect( tile.col, tile.row ), i, rendererUsage );
     ++i;
   }
 }
 
 
-void QgsWmsProvider::createTileRequestsWMTS( const QgsWmtsTileMatrix *tm, const QgsWmsProvider::TilePositions &tiles, QgsWmsProvider::TileRequests &requests )
+void QgsWmsProvider::createTileRequestsWMTS( const QgsWmtsTileMatrix *tm, const QgsWmsProvider::TilePositions &tiles, QgsWmsProvider::TileRequests &requests, Qgis::RendererUsage rendererUsage )
 {
   if ( !getTileUrl().isNull() )
   {
@@ -1620,7 +1648,7 @@ void QgsWmsProvider::createTileRequestsWMTS( const QgsWmtsTileMatrix *tm, const 
       turl += u"&TILEROW=%1&TILECOL=%2"_s.arg( tile.row ).arg( tile.col );
 
       QgsDebugMsgLevel( u"tileRequest %1 %2/%3 (%4,%5): %6"_s.arg( mTileReqNo ).arg( i ).arg( tiles.count() ).arg( tile.row ).arg( tile.col ).arg( turl ), 2 );
-      requests << TileRequest( turl, tm->tileRect( tile.col, tile.row ), i );
+      requests << TileRequest( turl, tm->tileRect( tile.col, tile.row ), i, rendererUsage );
       ++i;
     }
   }
@@ -1655,7 +1683,7 @@ void QgsWmsProvider::createTileRequestsWMTS( const QgsWmtsTileMatrix *tm, const 
       turl.replace( "{tilecol}"_L1, QString::number( tile.col ), Qt::CaseInsensitive );
 
       QgsDebugMsgLevel( u"tileRequest %1 %2/%3 (%4,%5): %6"_s.arg( mTileReqNo ).arg( i ).arg( tiles.count() ).arg( tile.row ).arg( tile.col ).arg( turl ), 2 );
-      requests << TileRequest( turl, tm->tileRect( tile.col, tile.row ), i );
+      requests << TileRequest( turl, tm->tileRect( tile.col, tile.row ), i, rendererUsage );
       ++i;
     }
   }
@@ -1681,7 +1709,7 @@ static QString _tile2quadkey( int tileX, int tileY, int z )
 }
 
 
-void QgsWmsProvider::createTileRequestsXYZ( const QgsWmtsTileMatrix *tm, const QgsWmsProvider::TilePositions &tiles, QgsWmsProvider::TileRequests &requests, QgsRasterBlockFeedback *feedback )
+void QgsWmsProvider::createTileRequestsXYZ( const QgsWmtsTileMatrix *tm, const QgsWmsProvider::TilePositions &tiles, QgsWmsProvider::TileRequests &requests, Qgis::RendererUsage rendererUsage )
 {
   int z = tm->identifier.toInt();
   QString url = mSettings.mBaseUrl;
@@ -1692,7 +1720,7 @@ void QgsWmsProvider::createTileRequestsXYZ( const QgsWmtsTileMatrix *tm, const Q
     QString turl( url );
 
     // Add bbox placeholder resolution for WMS services using XYZ tiling with bbox parameters
-    static const QRegularExpression bboxRegex( R"(\{bbox-epsg-(\d+)\})", QRegularExpression::CaseInsensitiveOption );
+    const thread_local QRegularExpression bboxRegex( R"(\{bbox-epsg-(\d+)\})", QRegularExpression::CaseInsensitiveOption );
     QRegularExpressionMatch bboxMatch = bboxRegex.match( turl );
     if ( bboxMatch.hasMatch() )
     {
@@ -1724,9 +1752,9 @@ void QgsWmsProvider::createTileRequestsXYZ( const QgsWmtsTileMatrix *tm, const Q
     }
     turl.replace( "{z}"_L1, QString::number( z ), Qt::CaseInsensitive );
 
-    if ( turl.contains( "{usage}"_L1 ) && feedback )
+    if ( turl.contains( "{usage}"_L1 ) )
     {
-      switch ( feedback->renderContext().rendererUsage() )
+      switch ( rendererUsage )
       {
         case Qgis::RendererUsage::View:
           turl.replace( "{usage}"_L1, "view"_L1 );
@@ -1741,7 +1769,7 @@ void QgsWmsProvider::createTileRequestsXYZ( const QgsWmtsTileMatrix *tm, const Q
     }
 
     QgsDebugMsgLevel( u"tileRequest %1 %2/%3 (%4,%5): %6"_s.arg( mTileReqNo ).arg( i ).arg( tiles.count() ).arg( tile.row ).arg( tile.col ).arg( turl ), 2 );
-    requests << TileRequest( turl, tm->tileRect( tile.col, tile.row ), i );
+    requests << TileRequest( turl, tm->tileRect( tile.col, tile.row ), i, rendererUsage );
   }
 }
 
@@ -1750,7 +1778,8 @@ bool QgsWmsProvider::retrieveServerCapabilities( bool forceRefresh )
 {
   if ( !mCaps.isValid() )
   {
-    QgsWmsCapabilitiesDownload downloadCaps( mSettings.baseUrl(), mSettings.authorization(), forceRefresh );
+    const bool disableDecompressedSafetyCheckThreshold { uri().hasParam( u"disableDecompressedSafetyCheckThreshold"_s ) };
+    QgsWmsCapabilitiesDownload downloadCaps( mSettings.baseUrl(), mSettings.authorization(), forceRefresh, disableDecompressedSafetyCheckThreshold );
     if ( !downloadCaps.downloadCapabilities() )
     {
       mErrorFormat = u"text/plain"_s;
@@ -1808,7 +1837,7 @@ bool QgsWmsProvider::setupXyzCapabilities( const QString &uri, const QgsRectangl
   // metadata
   if ( mSettings.mXyz )
   {
-    if ( parsedUri.param( u"url"_s ).contains( "openstreetmap"_L1, Qt::CaseInsensitive ) )
+    if ( QgsMapLayerUtils::isOpenStreetMapUri( uri, u"wms"_s ) )
     {
       mLayerMetadata.setTitle( tr( "OpenStreetMap tiles" ) );
       mLayerMetadata.setIdentifier( tr( "OpenStreetMap tiles" ) );
@@ -1853,7 +1882,7 @@ bool QgsWmsProvider::setupXyzCapabilities( const QString &uri, const QgsRectangl
   if ( parsedUri.hasParam( u"tilePixelRatio"_s ) )
     tilePixelRatio = parsedUri.param( u"tilePixelRatio"_s ).toDouble();
 
-  if ( tilePixelRatio == 0 && parsedUri.param( u"url"_s ).contains( "openstreetmap"_L1, Qt::CaseInsensitive ) )
+  if ( tilePixelRatio == 0 && QgsMapLayerUtils::isOpenStreetMapUri( uri, u"wms"_s ) )
   {
     // pixel ratio of XYZ tiles served on openstreetmap.org known, set accordingly to insure
     // tile downloads are not skyrocketing on high screen/output DPI.
@@ -2373,7 +2402,7 @@ Qgis::RasterInterfaceCapabilities QgsWmsProvider::capabilities() const
       if ( mActiveSubLayerVisibility.find( *it ).value() )
       {
         // Is sublayer queryable?
-        if ( mCaps.mQueryableForLayer.find( *it ).value() )
+        if ( mCaps.isValid() && mCaps.mQueryableForLayer.find( *it ).value() )
         {
           QgsDebugMsgLevel( '\'' + ( *it ) + "' is queryable.", 2 );
           canIdentify = true;
@@ -3504,7 +3533,7 @@ QgsRasterIdentifyResult QgsWmsProvider::identify( const QgsPointXY &point, Qgis:
 
 
       // Is sublayer queryable?
-      if ( !mCaps.mQueryableForLayer.find( *layers ).value() )
+      if ( !mCaps.isValid() || !mCaps.mQueryableForLayer.find( *layers ).value() )
       {
         results.insert( urls.size(), false );
         continue;
@@ -4859,6 +4888,30 @@ QgsWmsTiledImageDownloadHandler::QgsWmsTiledImageDownloadHandler(
     request.setAttribute( static_cast<QNetworkRequest::Attribute>( TileRect ), r.rect );
     request.setAttribute( static_cast<QNetworkRequest::Attribute>( TileRetry ), 0 );
     request.setAttribute( static_cast<QNetworkRequest::Attribute>( TileUrl ), r.url );
+    request.setAttribute( static_cast<QNetworkRequest::Attribute>( TileRendererUsage ), static_cast<int>( r.rendererUsage ) );
+
+    if ( r.url.toString().contains( "openstreetmap"_L1, Qt::CaseInsensitive ) && r.rendererUsage != Qgis::RendererUsage::Unknown )
+    {
+      QString with = QgsNetworkAccessManager::settingsUserAgent->value();
+      if ( !with.isEmpty() )
+        with += ' ';
+
+      QString usage;
+      switch ( r.rendererUsage )
+      {
+        case Qgis::RendererUsage::View:
+          usage = u"view"_s;
+          break;
+        case Qgis::RendererUsage::Export:
+          usage = u"export"_s;
+          break;
+        case Qgis::RendererUsage::Unknown:
+          break;
+      }
+
+      with += u"QGIS/%1/%2/%3"_s.arg( Qgis::versionInt() ).arg( QSysInfo::prettyProductName() ).arg( usage );
+      request.setRawHeader( "X-Requested-With", with.toLatin1() );
+    }
 
     QgsTileDownloadManagerReply *reply = QgsApplication::tileDownloadManager()->get( request );
     connect( reply, &QgsTileDownloadManagerReply::finished, this, &QgsWmsTiledImageDownloadHandler::tileReplyFinished );
@@ -4928,10 +4981,9 @@ void QgsWmsTiledImageDownloadHandler::tileReplyFinished()
   int tileReqNo = reply->request().attribute( static_cast<QNetworkRequest::Attribute>( TileReqNo ) ).toInt();
   int tileNo = reply->request().attribute( static_cast<QNetworkRequest::Attribute>( TileIndex ) ).toInt();
   QRectF r = reply->request().attribute( static_cast<QNetworkRequest::Attribute>( TileRect ) ).toRectF();
+  QUrl tileUrl = reply->request().attribute( static_cast<QNetworkRequest::Attribute>( TileUrl ) ).value<QUrl>();
 #ifdef QGISDEBUG
   int retry = reply->request().attribute( static_cast<QNetworkRequest::Attribute>( TileRetry ) ).toInt();
-#endif
-  QUrl tileUrl = reply->request().attribute( static_cast<QNetworkRequest::Attribute>( TileUrl ) ).value<QUrl>();
 
   QgsDebugMsgLevel(
     u"tile reply %1 (%2) tile:%3(retry %4) rect:%5,%6 %7,%8) fromcache:%9 %10 url:%11"_s.arg( tileReqNo )
@@ -4946,6 +4998,7 @@ void QgsWmsTiledImageDownloadHandler::tileReplyFinished()
       .arg( reply->error() == QNetworkReply::NoError ? QString() : u"error: "_s + reply->errorString(), reply->url().toString() ),
     4
   );
+#endif
 
   if ( reply->error() == QNetworkReply::NoError )
   {

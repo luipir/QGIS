@@ -17,18 +17,14 @@ import tempfile
 import unittest
 
 from processing.core.Processing import Processing
-from processing.gui.AlgorithmExecutor import execute
-from qgis.analysis import QgsNativeAlgorithms
 from qgis.core import (
     Qgis,
     QgsApplication,
     QgsProcessingContext,
     QgsProcessingFeedback,
     QgsProperty,
-    QgsSettings,
     QgsVectorLayer,
 )
-from qgis.PyQt.QtCore import QCoreApplication, QTemporaryDir
 from qgis.testing import QgisTestCase
 from utilities import start_app, unitTestDataPath
 
@@ -41,10 +37,6 @@ class TestTranslateGeometry(QgisTestCase):
     def setUpClass(cls):
         """Run before all tests"""
         super().setUpClass()
-        QCoreApplication.setOrganizationName("QGIS_Test")
-        QCoreApplication.setOrganizationDomain("QGIS_TestPyQgsTranslateGeometry.com")
-        QCoreApplication.setApplicationName("QGIS_TestPyQgsTranslateGeometry")
-        QgsSettings().clear()
         Processing.initialize()
 
     def tearDown(self):

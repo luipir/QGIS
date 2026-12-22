@@ -21,6 +21,7 @@
 
 #include "qgis.h"
 #include "qgslayoututils.h"
+#include "qgspainting.h"
 #include "qgsrendercontext.h"
 
 #include <QGraphicsSceneHoverEvent>
@@ -76,6 +77,36 @@ void QgsGraphicsViewMouseHandles::setCadMouseDigitizingModeEnabled( bool enable 
   mCadMouseDigitizingMode = enable;
 }
 
+void QgsGraphicsViewMouseHandles::setResizeEnabled( bool enable )
+{
+  if ( mResizeEnabled == enable )
+  {
+    return;
+  }
+
+  mResizeEnabled = enable;
+  update();
+}
+
+void QgsGraphicsViewMouseHandles::reset()
+{
+  mIsDragging = false;
+  mIsDragStarting = false;
+  mIsResizing = false;
+  mIsRotating = false;
+
+  hideAlignItems();
+
+  //reset default action
+  mCurrentMouseMoveAction = Qgis::MouseHandlesAction::MoveItem;
+  //redraw handles
+  resetTransform();
+  update();
+  updateHandles();
+  //reset status bar message
+  resetStatusBar();
+}
+
 void QgsGraphicsViewMouseHandles::paintInternal( QPainter *painter, bool showHandles, bool showStaticBoundingBoxes, bool showTemporaryBoundingBoxes, const QStyleOptionGraphicsItem *, QWidget * )
 {
   if ( !showHandles )
@@ -109,6 +140,11 @@ void QgsGraphicsViewMouseHandles::rotateItem( QGraphicsItem *, double, double, d
 
 void QgsGraphicsViewMouseHandles::previewItemMove( QGraphicsItem *, double, double )
 {}
+
+void QgsGraphicsViewMouseHandles::setItemRect( QGraphicsItem *, QRectF )
+{
+  QgsDebugError( u"Resize is not implemented for this class"_s );
+}
 
 QRectF QgsGraphicsViewMouseHandles::previewSetItemRect( QGraphicsItem *, QRectF )
 {
@@ -148,24 +184,27 @@ void QgsGraphicsViewMouseHandles::drawHandles( QPainter *painter, double rectHan
   painter->setBrush( Qt::NoBrush );
   painter->drawRect( QRectF( 0, 0, rect().width(), rect().height() ) );
 
-  //draw resize handles, using filled white boxes
-  painter->setBrush( QColor( 255, 255, 255, 255 ) );
-  //top left
-  painter->drawRect( QRectF( 0, 0, rectHandlerSize, rectHandlerSize ) );
-  //mid top
-  painter->drawRect( QRectF( ( rect().width() - rectHandlerSize ) / 2, 0, rectHandlerSize, rectHandlerSize ) );
-  //top right
-  painter->drawRect( QRectF( rect().width() - rectHandlerSize, 0, rectHandlerSize, rectHandlerSize ) );
-  //mid left
-  painter->drawRect( QRectF( 0, ( rect().height() - rectHandlerSize ) / 2, rectHandlerSize, rectHandlerSize ) );
-  //mid right
-  painter->drawRect( QRectF( rect().width() - rectHandlerSize, ( rect().height() - rectHandlerSize ) / 2, rectHandlerSize, rectHandlerSize ) );
-  //bottom left
-  painter->drawRect( QRectF( 0, rect().height() - rectHandlerSize, rectHandlerSize, rectHandlerSize ) );
-  //mid bottom
-  painter->drawRect( QRectF( ( rect().width() - rectHandlerSize ) / 2, rect().height() - rectHandlerSize, rectHandlerSize, rectHandlerSize ) );
-  //bottom right
-  painter->drawRect( QRectF( rect().width() - rectHandlerSize, rect().height() - rectHandlerSize, rectHandlerSize, rectHandlerSize ) );
+  if ( isResizeEnabled() )
+  {
+    //draw resize handles, using filled white boxes
+    painter->setBrush( QColor( 255, 255, 255, 255 ) );
+    //top left
+    painter->drawRect( QRectF( 0, 0, rectHandlerSize, rectHandlerSize ) );
+    //mid top
+    painter->drawRect( QRectF( ( rect().width() - rectHandlerSize ) / 2, 0, rectHandlerSize, rectHandlerSize ) );
+    //top right
+    painter->drawRect( QRectF( rect().width() - rectHandlerSize, 0, rectHandlerSize, rectHandlerSize ) );
+    //mid left
+    painter->drawRect( QRectF( 0, ( rect().height() - rectHandlerSize ) / 2, rectHandlerSize, rectHandlerSize ) );
+    //mid right
+    painter->drawRect( QRectF( rect().width() - rectHandlerSize, ( rect().height() - rectHandlerSize ) / 2, rectHandlerSize, rectHandlerSize ) );
+    //bottom left
+    painter->drawRect( QRectF( 0, rect().height() - rectHandlerSize, rectHandlerSize, rectHandlerSize ) );
+    //mid bottom
+    painter->drawRect( QRectF( ( rect().width() - rectHandlerSize ) / 2, rect().height() - rectHandlerSize, rectHandlerSize, rectHandlerSize ) );
+    //bottom right
+    painter->drawRect( QRectF( rect().width() - rectHandlerSize, rect().height() - rectHandlerSize, rectHandlerSize, rectHandlerSize ) );
+  }
 
   if ( isRotationEnabled() )
   {
@@ -179,10 +218,11 @@ void QgsGraphicsViewMouseHandles::drawHandles( QPainter *painter, double rectHan
     transform.reset();
     transform.translate( rectHandlerSize, rectHandlerSize );
     transform.scale( scale, scale );
-    painter->save();
+
+    QgsScopedQPainterState painterState( painter );
     painter->setTransform( transform, true );
     painter->drawPath( mRotationHandlePath );
-    painter->restore();
+    painterState.restore();
 
     //top right
     if ( drawRightRotationHandles )
@@ -191,10 +231,10 @@ void QgsGraphicsViewMouseHandles::drawHandles( QPainter *painter, double rectHan
       transform.translate( rect().width() - rectHandlerSize, rectHandlerSize );
       transform.rotate( 90 );
       transform.scale( scale, scale );
-      painter->save();
+      painterState.save();
       painter->setTransform( transform, true );
       painter->drawPath( mRotationHandlePath );
-      painter->restore();
+      painterState.restore();
     }
 
     if ( drawBottomRotationHandles )
@@ -204,10 +244,10 @@ void QgsGraphicsViewMouseHandles::drawHandles( QPainter *painter, double rectHan
       transform.translate( rectHandlerSize, rect().height() - rectHandlerSize );
       transform.rotate( 270 );
       transform.scale( scale, scale );
-      painter->save();
+      painterState.save();
       painter->setTransform( transform, true );
       painter->drawPath( mRotationHandlePath );
-      painter->restore();
+      painterState.restore();
     }
 
     if ( drawBottomRotationHandles && drawRightRotationHandles )
@@ -217,10 +257,10 @@ void QgsGraphicsViewMouseHandles::drawHandles( QPainter *painter, double rectHan
       transform.translate( rect().width() - rectHandlerSize, rect().height() - rectHandlerSize );
       transform.rotate( 180 );
       transform.scale( scale, scale );
-      painter->save();
+      painterState.save();
       painter->setTransform( transform, true );
       painter->drawPath( mRotationHandlePath );
-      painter->restore();
+      painterState.restore();
     }
   }
 }
@@ -458,7 +498,7 @@ Qgis::MouseHandlesAction QgsGraphicsViewMouseHandles::mouseActionForPosition( QP
   double borderTolerance = rectHandlerBorderTolerance();
   double innerTolerance = mRotationHandleSize * borderTolerance / mHandleSize;
 
-  if ( itemCoordPos.x() >= 0 && itemCoordPos.x() < borderTolerance )
+  if ( isResizeEnabled() && itemCoordPos.x() >= 0 && itemCoordPos.x() < borderTolerance )
   {
     nearLeftBorder = true;
   }
@@ -466,7 +506,7 @@ Qgis::MouseHandlesAction QgsGraphicsViewMouseHandles::mouseActionForPosition( QP
   {
     nearLeftInner = true;
   }
-  if ( itemCoordPos.y() >= 0 && itemCoordPos.y() < borderTolerance )
+  if ( isResizeEnabled() && itemCoordPos.y() >= 0 && itemCoordPos.y() < borderTolerance )
   {
     nearUpperBorder = true;
   }
@@ -474,7 +514,7 @@ Qgis::MouseHandlesAction QgsGraphicsViewMouseHandles::mouseActionForPosition( QP
   {
     nearUpperInner = true;
   }
-  if ( itemCoordPos.x() <= rect().width() && itemCoordPos.x() > ( rect().width() - borderTolerance ) )
+  if ( isResizeEnabled() && itemCoordPos.x() <= rect().width() && itemCoordPos.x() > ( rect().width() - borderTolerance ) )
   {
     nearRightBorder = true;
   }
@@ -482,7 +522,7 @@ Qgis::MouseHandlesAction QgsGraphicsViewMouseHandles::mouseActionForPosition( QP
   {
     nearRightInner = true;
   }
-  if ( itemCoordPos.y() <= rect().height() && itemCoordPos.y() > ( rect().height() - borderTolerance ) )
+  if ( isResizeEnabled() && itemCoordPos.y() <= rect().height() && itemCoordPos.y() > ( rect().height() - borderTolerance ) )
   {
     nearLowerBorder = true;
   }
@@ -651,6 +691,7 @@ void QgsGraphicsViewMouseHandles::mousePressEvent( QGraphicsSceneMouseEvent *eve
   {
     case Qgis::MouseHandlesAction::MoveItem:
       //moving items
+      startMoveOperation();
       mIsDragging = true;
       break;
 
@@ -766,7 +807,11 @@ void QgsGraphicsViewMouseHandles::mouseReleaseEvent( QGraphicsSceneMouseEvent *e
   const bool isClick = std::fabs( diffX ) < std::numeric_limits<double>::min() && std::fabs( diffY ) < std::numeric_limits<double>::min();
   if ( isClick )
   {
-    mIsDragging = false;
+    if ( mIsDragging )
+    {
+      mIsDragging = false;
+      endMoveOperation();
+    }
     mIsResizing = false;
     mIsRotating = false;
     update();
@@ -785,7 +830,7 @@ void QgsGraphicsViewMouseHandles::mouseReleaseEvent( QGraphicsSceneMouseEvent *e
     double deltaY = mEndHandleMovePos.y() - mBeginHandlePos.y();
 
     //move all selected items
-    const QList<QGraphicsItem *> selectedItems = selectedSceneItems( false );
+    const QList<QGraphicsItem *> selectedItems = filterItemListForMoveOperation( selectedSceneItems( false ) );
     for ( QGraphicsItem *item : selectedItems )
     {
       if ( itemIsLocked( item ) || ( item->flags() & QGraphicsItem::ItemIsSelectable ) == 0 || itemIsGroupMember( item ) )
@@ -801,6 +846,7 @@ void QgsGraphicsViewMouseHandles::mouseReleaseEvent( QGraphicsSceneMouseEvent *e
     endMacroCommand();
 
     mIsDragging = false;
+    endMoveOperation();
   }
   else if ( mIsResizing )
   {
@@ -876,17 +922,14 @@ void QgsGraphicsViewMouseHandles::mouseReleaseEvent( QGraphicsSceneMouseEvent *e
     mIsRotating = false;
   }
 
-  hideAlignItems();
-
-  //reset default action
-  mCurrentMouseMoveAction = Qgis::MouseHandlesAction::MoveItem;
-  //redraw handles
-  resetTransform();
-  update();
-  updateHandles();
-  //reset status bar message
-  resetStatusBar();
+  reset();
 }
+
+void QgsGraphicsViewMouseHandles::startMoveOperation()
+{}
+
+void QgsGraphicsViewMouseHandles::endMoveOperation()
+{}
 
 bool QgsGraphicsViewMouseHandles::selectionRotation( double &rotation ) const
 {
@@ -1426,6 +1469,11 @@ double QgsGraphicsViewMouseHandles::relativePosition( double position, double be
 
   //return linearly scaled position
   return m * position + c;
+}
+
+QList<QGraphicsItem *> QgsGraphicsViewMouseHandles::filterItemListForMoveOperation( const QList<QGraphicsItem *> &items )
+{
+  return items;
 }
 
 ///@endcond PRIVATE

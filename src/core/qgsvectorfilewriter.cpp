@@ -42,6 +42,8 @@
 #include "qgsproviderregistry.h"
 #include "qgsreadwritelocker.h"
 #include "qgssettings.h"
+#include "qgssettingsentryimpl.h"
+#include "qgssettingstree.h"
 #include "qgssymbol.h"
 #include "qgssymbollayer.h"
 #include "qgsvectorlayer.h"
@@ -59,6 +61,9 @@
 #include <QTextStream>
 
 using namespace Qt::StringLiterals;
+
+const QgsSettingsEntryString *QgsVectorFileWriter::settingsDefaultEncoding
+  = new QgsSettingsEntryString( u"encoding"_s, QgsSettingsTree::sTreeQgis, u"System"_s, u"Default character encoding used when writing vector files. Use \"System\" to rely on the operating system default."_s );
 
 QgsField QgsVectorFileWriter::FieldValueConverter::fieldDefinition( const QgsField &field )
 {
@@ -131,7 +136,7 @@ QgsVectorFileWriter::QgsVectorFileWriter(
   init( vectorFileName, fileEncoding, fields, geometryType, srs, driverName, datasourceOptions, layerOptions, newFilename, fieldValueConverter, layerName, action, newLayer, sinkFlags, transformContext, fieldNameSource, sourceDatabaseProviderConnection );
 }
 
-QgsVectorFileWriter *QgsVectorFileWriter::create(
+std::unique_ptr<QgsVectorFileWriter> QgsVectorFileWriter::create(
   const QString &fileName,
   const QgsFields &fields,
   Qgis::WkbType geometryType,
@@ -144,7 +149,7 @@ QgsVectorFileWriter *QgsVectorFileWriter::create(
 )
 {
   Q_NOWARN_DEPRECATED_PUSH
-  return new QgsVectorFileWriter(
+  QgsVectorFileWriter *writer = new QgsVectorFileWriter(
     fileName,
     options.fileEncoding,
     fields,
@@ -167,6 +172,7 @@ QgsVectorFileWriter *QgsVectorFileWriter::create(
     options.sourceDatabaseProviderConnection
   );
   Q_NOWARN_DEPRECATED_POP
+  return std::unique_ptr<QgsVectorFileWriter>( writer );
 }
 
 bool QgsVectorFileWriter::supportsFeatureStyles( const QString &driverName )
@@ -433,8 +439,7 @@ void QgsVectorFileWriter::init(
   {
     QgsDebugError( "error finding QTextCodec for " + fileEncoding );
 
-    QgsSettings settings;
-    QString enc = settings.value( u"UI/encoding"_s, "System" ).toString();
+    QString enc = settingsDefaultEncoding->value();
     mCodec = QTextCodec::codecForName( enc.toLocal8Bit().constData() );
     if ( !mCodec )
     {
@@ -992,11 +997,11 @@ void QgsVectorFileWriter::init(
 #endif
 
         // create the field
-        QgsDebugMsgLevel( "creating field " + attrField.name() + " type " + QString( QVariant::typeToName( attrField.type() ) ) + " width " + QString::number( ogrWidth ) + " precision " + QString::number( ogrPrecision ), 2 );
+        QgsDebugMsgLevel( "creating field " + attrField.name() + " type " + QString( QMetaType( attrField.type() ).name() ) + " width " + QString::number( ogrWidth ) + " precision " + QString::number( ogrPrecision ), 2 );
         if ( OGR_L_CreateField( mLayer, fld.get(), true ) != OGRERR_NONE )
         {
           QgsDebugError( "error creating field " + attrField.name() );
-          mErrorMessage = QObject::tr( "Creation of field %1 (%2) failed (OGR error: %3)" ).arg( attrField.name(), QVariant::typeToName( attrField.type() ), QString::fromUtf8( CPLGetLastErrorMsg() ) );
+          mErrorMessage = QObject::tr( "Creation of field %1 (%2) failed (OGR error: %3)" ).arg( attrField.name(), QMetaType( attrField.type() ).name(), QString::fromUtf8( CPLGetLastErrorMsg() ) );
           mError = ErrAttributeCreationFailed;
           return;
         }
@@ -3770,14 +3775,14 @@ QgsVectorFileWriter::WriterError QgsVectorFileWriter::prepareWriteAsVectorFormat
       req.setFilterRect( filterRect );
     }
     details.filterRectGeometry = QgsGeometry::fromRect( options.filterExtent );
-    details.filterRectEngine.reset( QgsGeometry::createGeometryEngine( details.filterRectGeometry.constGet() ) );
+    details.filterRectEngine = QgsGeometry::createGeometryEngine( details.filterRectGeometry.constGet() );
     details.filterRectEngine->prepareGeometry();
   }
   details.sourceFeatureIterator = layer->getFeatures( req );
 
   if ( !options.sourceDatabaseProviderConnection )
   {
-    details.sourceDatabaseProviderConnection.reset( QgsMapLayerUtils::databaseConnection( layer ) );
+    details.sourceDatabaseProviderConnection = QgsMapLayerUtils::databaseConnection( layer );
   }
 
   return NoError;

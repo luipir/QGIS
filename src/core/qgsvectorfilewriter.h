@@ -39,6 +39,7 @@ using namespace Qt::StringLiterals;
 class QgsSymbolLayer;
 class QTextCodec;
 class QgsFeatureIterator;
+class QgsSettingsEntryString;
 
 /**
  * \ingroup core
@@ -296,6 +297,8 @@ class CORE_EXPORT QgsVectorFileWriter : public QgsFeatureSink
     };
 
 #ifndef SIP_RUN
+
+    static const QgsSettingsEntryString *settingsDefaultEncoding SIP_SKIP;
 
     /**
      * Write contents of vector layer to an (OGR supported) vector format
@@ -730,7 +733,7 @@ class CORE_EXPORT QgsVectorFileWriter : public QgsFeatureSink
      * \param newLayer potentially modified layer name (output parameter)
      * \since QGIS 3.10.3
      */
-    static QgsVectorFileWriter *create(
+    static std::unique_ptr<QgsVectorFileWriter> create(
       const QString &fileName,
       const QgsFields &fields,
       Qgis::WkbType geometryType,
@@ -740,7 +743,7 @@ class CORE_EXPORT QgsVectorFileWriter : public QgsFeatureSink
       QgsFeatureSink::SinkFlags sinkFlags = QgsFeatureSink::SinkFlags(),
       QString *newFilename = nullptr,
       QString *newLayer = nullptr
-    ) SIP_FACTORY;
+    );
 
     /**
      * Writes a layer out to a vector file.
@@ -770,9 +773,9 @@ class CORE_EXPORT QgsVectorFileWriter : public QgsFeatureSink
      * \param fileName file name to write to
      * \param transformContext coordinate transform context
      * \param options save options
+     * \param errorMessage will be set to the error message text, if an error occurs while writing the layer
      * \param newFilename potentially modified file name (output parameter)
      * \param newLayer potentially modified layer name (output parameter)
-     * \param errorMessage will be set to the error message text, if an error occurs while writing the layer
      * \returns Error message code, or QgsVectorFileWriter.NoError if the write operation was successful
      * \since QGIS 3.20
      */

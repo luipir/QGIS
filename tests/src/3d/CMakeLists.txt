@@ -20,12 +20,18 @@ include_directories(SYSTEM
 add_subdirectory(sandbox)
 
 set(TESTS
+  testqgs3dannotationlayerrendering.cpp
+  testqgs3dbackgrounds.cpp
   testqgs3dcameracontroller.cpp
+  testqgs3deffects.cpp
   testqgs3dexporter.cpp
   testqgs3dmapscene.cpp
   testqgs3dmaterial.cpp
+  testqgs3dmaterialrendering.cpp
   testqgs3drendering.cpp
+  testqgs3dshadows.cpp
   testqgs3dsymbolregistry.cpp
+  testqgs3dsymbolutils.cpp
   testqgs3dutils.cpp
   testqgsaabb.cpp
   testqgschunkedentity.cpp
@@ -34,6 +40,7 @@ set(TESTS
   testqgsmaterialregistry.cpp
   testqgsmesh3drendering.cpp
   testqgspointcloud3drendering.cpp
+  testqgsprocessing3dalgs.cpp
   testqgsrubberband3drendering.cpp
   testqgstessellator.cpp
   testqgstilingscheme.cpp

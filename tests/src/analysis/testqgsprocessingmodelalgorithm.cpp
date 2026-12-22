@@ -18,12 +18,14 @@
 #include "qgsexpressioncontextutils.h"
 #include "qgsnativealgorithms.h"
 #include "qgsprocessingmodelalgorithm.h"
+#include "qgsprocessingmodelfeedback.h"
 #include "qgsprocessingprovider.h"
 #include "qgsprocessingregistry.h"
 #include "qgstest.h"
 #include "qgsxmlutils.h"
 
 #include <QObject>
+#include <QSignalSpy>
 #include <QString>
 
 using namespace Qt::StringLiterals;
@@ -184,6 +186,7 @@ class TestQgsProcessingModelAlgorithm : public QgsTest
     void modelChildOrderWithVariables();
     void flags();
     void modelWithDuplicateNames();
+    void runModelWithIntermediateOutput();
 
   private:
 };
@@ -234,12 +237,12 @@ void TestQgsProcessingModelAlgorithm::modelScope()
   QgsProject p;
   pc.setProject( &p );
   p.setFileName( TEST_DATA_DIR + u"/test_file.qgs"_s );
-  scope.reset( QgsExpressionContextUtils::processingModelAlgorithmScope( &alg, params, pc ) );
+  scope = QgsExpressionContextUtils::processingModelAlgorithmScope( &alg, params, pc );
   QCOMPARE( scope->variable( u"model_path"_s ).toString(), QString( QStringLiteral( TEST_DATA_DIR ) + u"/test_file.qgs"_s ) );
   QCOMPARE( scope->variable( u"model_folder"_s ).toString(), QStringLiteral( TEST_DATA_DIR ) );
 
   alg.setSourceFilePath( TEST_DATA_DIR + u"/processing/my_model.model3"_s );
-  scope.reset( QgsExpressionContextUtils::processingModelAlgorithmScope( &alg, params, pc ) );
+  scope = QgsExpressionContextUtils::processingModelAlgorithmScope( &alg, params, pc );
   QCOMPARE( scope->variable( u"model_path"_s ).toString(), QString( QStringLiteral( TEST_DATA_DIR ) + u"/processing/my_model.model3"_s ) );
   QCOMPARE( scope->variable( u"model_folder"_s ).toString(), QString( QStringLiteral( TEST_DATA_DIR ) + u"/processing"_s ) );
 
@@ -434,9 +437,13 @@ void TestQgsProcessingModelAlgorithm::modelerAlgorithm()
   QCOMPARE( child.position(), QPointF( 1, 2 ) );
   child.setSize( QSizeF( 3, 4 ) );
   QCOMPARE( child.size(), QSizeF( 3, 4 ) );
+  QVERIFY( !child.linksCollapsed( Qt::TopEdge ) );
+  child.setLinksCollapsed( Qt::TopEdge, true );
   QVERIFY( child.linksCollapsed( Qt::TopEdge ) );
   child.setLinksCollapsed( Qt::TopEdge, false );
   QVERIFY( !child.linksCollapsed( Qt::TopEdge ) );
+  QVERIFY( !child.linksCollapsed( Qt::BottomEdge ) );
+  child.setLinksCollapsed( Qt::BottomEdge, true );
   QVERIFY( child.linksCollapsed( Qt::BottomEdge ) );
   child.setLinksCollapsed( Qt::BottomEdge, false );
   QVERIFY( !child.linksCollapsed( Qt::BottomEdge ) );
@@ -811,7 +818,7 @@ void TestQgsProcessingModelAlgorithm::modelerAlgorithm()
   QVERIFY( alg3.dependsOnChildAlgorithms( u"c8"_s ).contains( u"c7"_s ) );
   QVERIFY( alg3.availableDependenciesForChildAlgorithm( u"c7"_s ).isEmpty() );
   QCOMPARE( alg3.availableDependenciesForChildAlgorithm( u"c8"_s ).size(), 1 );
-  QCOMPARE( alg3.availableDependenciesForChildAlgorithm( u"c8"_s ).at( 0 ).childId, u"c7"_s );
+  QCOMPARE( alg3.availableDependenciesForChildAlgorithm( u"c8"_s ).at( 0 ).fromChildId, u"c7"_s );
 
   // dependency via parameter source
   QgsProcessingModelChildAlgorithm c9;
@@ -834,7 +841,7 @@ void TestQgsProcessingModelAlgorithm::modelerAlgorithm()
 
   QVERIFY( alg3.availableDependenciesForChildAlgorithm( u"c7"_s ).isEmpty() );
   QCOMPARE( alg3.availableDependenciesForChildAlgorithm( u"c8"_s ).size(), 1 );
-  QCOMPARE( alg3.availableDependenciesForChildAlgorithm( u"c8"_s ).at( 0 ).childId, u"c7"_s );
+  QCOMPARE( alg3.availableDependenciesForChildAlgorithm( u"c8"_s ).at( 0 ).fromChildId, u"c7"_s );
   QCOMPARE( alg3.availableDependenciesForChildAlgorithm( u"c9"_s ).size(), 2 );
   QVERIFY( alg3.availableDependenciesForChildAlgorithm( u"c9"_s ).contains( QgsProcessingModelChildDependency( u"c7"_s ) ) );
   QVERIFY( alg3.availableDependenciesForChildAlgorithm( u"c9"_s ).contains( QgsProcessingModelChildDependency( u"c8"_s ) ) );
@@ -866,7 +873,7 @@ void TestQgsProcessingModelAlgorithm::modelerAlgorithm()
 
   QVERIFY( alg3.availableDependenciesForChildAlgorithm( u"c7"_s ).isEmpty() );
   QCOMPARE( alg3.availableDependenciesForChildAlgorithm( u"c8"_s ).size(), 1 );
-  QCOMPARE( alg3.availableDependenciesForChildAlgorithm( u"c8"_s ).at( 0 ).childId, u"c7"_s );
+  QCOMPARE( alg3.availableDependenciesForChildAlgorithm( u"c8"_s ).at( 0 ).fromChildId, u"c7"_s );
   QCOMPARE( alg3.availableDependenciesForChildAlgorithm( u"c9"_s ).size(), 2 );
   QVERIFY( alg3.availableDependenciesForChildAlgorithm( u"c9"_s ).contains( QgsProcessingModelChildDependency( u"c7"_s ) ) );
   QVERIFY( alg3.availableDependenciesForChildAlgorithm( u"c9"_s ).contains( QgsProcessingModelChildDependency( u"c8"_s ) ) );
@@ -1250,7 +1257,8 @@ void TestQgsProcessingModelAlgorithm::modelExecution()
   modelInputs.insert( "cx3:MY_OUT", QVariant::fromValue( layerDef ) );
   QVariantMap childResults;
   QString error;
-  QVariantMap params = model2.parametersForChildAlgorithm( model2.childAlgorithm( u"cx1"_s ), modelInputs, childResults, expContext, error );
+  QStringList intermediateOutputs;
+  QVariantMap params = model2.parametersForChildAlgorithm( model2.childAlgorithm( u"cx1"_s ), modelInputs, childResults, expContext, error, intermediateOutputs, nullptr );
   QVERIFY( error.isEmpty() );
   QCOMPARE( params.value( "DISSOLVE" ).toBool(), false );
   QCOMPARE( params.value( "DISTANCE" ).toInt(), 271 );
@@ -1306,7 +1314,7 @@ void TestQgsProcessingModelAlgorithm::modelExecution()
   alg2c2.setAlgorithmId( "native:centroids" );
   alg2c2.addParameterSources( "INPUT", QgsProcessingModelChildParameterSources() << QgsProcessingModelChildParameterSource::fromChildOutput( u"cx1"_s, "OUTPUT" ) );
   model2.addChildAlgorithm( alg2c2 );
-  params = model2.parametersForChildAlgorithm( model2.childAlgorithm( "cx2" ), modelInputs, childResults, expContext, error );
+  params = model2.parametersForChildAlgorithm( model2.childAlgorithm( "cx2" ), modelInputs, childResults, expContext, error, intermediateOutputs, nullptr );
   QVERIFY( error.isEmpty() );
   QCOMPARE( params.value( "INPUT" ).toString(), u"dest.shp"_s );
   QCOMPARE( params.value( "OUTPUT" ).toString(), u"memory:Centroids"_s );
@@ -1362,7 +1370,7 @@ void TestQgsProcessingModelAlgorithm::modelExecution()
   QVERIFY( model2.parameterDefinition( u"My_output"_s ) );
 
   // using older version compatibility
-  params = model2.parametersForChildAlgorithm( model2.childAlgorithm( "cx3" ), modelInputs, childResults, expContext, error );
+  params = model2.parametersForChildAlgorithm( model2.childAlgorithm( "cx3" ), modelInputs, childResults, expContext, error, intermediateOutputs, nullptr );
   QVERIFY( error.isEmpty() );
   QCOMPARE( params.value( "INPUT" ).toString(), u"dest.shp"_s );
   QCOMPARE( params.value( "EXPRESSION" ).toString(), u"true"_s );
@@ -1375,7 +1383,7 @@ void TestQgsProcessingModelAlgorithm::modelExecution()
   // using newer version naming
   modelInputs.remove( u"cx3:MY_OUT"_s );
   modelInputs.insert( "my_output", QVariant::fromValue( layerDef ) );
-  params = model2.parametersForChildAlgorithm( model2.childAlgorithm( "cx3" ), modelInputs, childResults, expContext, error );
+  params = model2.parametersForChildAlgorithm( model2.childAlgorithm( "cx3" ), modelInputs, childResults, expContext, error, intermediateOutputs, nullptr );
   QVERIFY( error.isEmpty() );
   QCOMPARE( params.value( "INPUT" ).toString(), u"dest.shp"_s );
   QCOMPARE( params.value( "EXPRESSION" ).toString(), u"true"_s );
@@ -1395,7 +1403,7 @@ void TestQgsProcessingModelAlgorithm::modelExecution()
   alg2c3a.addParameterSources( "OUTPUT", QgsProcessingModelChildParameterSources() << QgsProcessingModelChildParameterSource::fromModelParameter( "MY_OUT" ) );
 
   model2.addChildAlgorithm( alg2c3a );
-  params = model2.parametersForChildAlgorithm( model2.childAlgorithm( "cx3a" ), modelInputs, childResults, expContext, error );
+  params = model2.parametersForChildAlgorithm( model2.childAlgorithm( "cx3a" ), modelInputs, childResults, expContext, error, intermediateOutputs, nullptr );
   QCOMPARE( error, u"Could not evaluate expression for parameter INPUT for Extract by expression: Cannot convert 'a' to double"_s );
   model2.removeChildAlgorithm( "cx3a" );
 
@@ -1405,14 +1413,14 @@ void TestQgsProcessingModelAlgorithm::modelExecution()
   alg2c4.setAlgorithmId( "native:extractbyexpression" );
   alg2c4.addParameterSources( "OUTPUT", QgsProcessingModelChildParameterSources() << QgsProcessingModelChildParameterSource::fromStaticValue( "STATIC" ) );
   model2.addChildAlgorithm( alg2c4 );
-  params = model2.parametersForChildAlgorithm( model2.childAlgorithm( "cx4" ), modelInputs, childResults, expContext, error );
+  params = model2.parametersForChildAlgorithm( model2.childAlgorithm( "cx4" ), modelInputs, childResults, expContext, error, intermediateOutputs, nullptr );
   QVERIFY( error.isEmpty() );
   QCOMPARE( params.value( "OUTPUT" ).toString(), u"STATIC"_s );
   model2.removeChildAlgorithm( "cx4" );
   // expression based output value
   alg2c4.addParameterSources( "OUTPUT", QgsProcessingModelChildParameterSources() << QgsProcessingModelChildParameterSource::fromExpression( "'A' || 'B'" ) );
   model2.addChildAlgorithm( alg2c4 );
-  params = model2.parametersForChildAlgorithm( model2.childAlgorithm( "cx4" ), modelInputs, childResults, expContext, error );
+  params = model2.parametersForChildAlgorithm( model2.childAlgorithm( "cx4" ), modelInputs, childResults, expContext, error, intermediateOutputs, nullptr );
   QVERIFY( error.isEmpty() );
   QCOMPARE( params.value( "OUTPUT" ).toString(), u"AB"_s );
   model2.removeChildAlgorithm( "cx4" );
@@ -1606,6 +1614,64 @@ void TestQgsProcessingModelAlgorithm::modelWithDuplicateNames()
   QCOMPARE( names, QStringList() << "Tampon" << "Tampon_2" );
 }
 
+void TestQgsProcessingModelAlgorithm::runModelWithIntermediateOutput()
+{
+  QgsProcessingModelAlgorithm model( u"chained_test"_s, u"testGroup"_s );
+
+  const QgsProcessingModelParameter inputParam( u"INPUT_LAYER"_s );
+  model.addModelParameter( new QgsProcessingParameterFeatureSource( u"INPUT_LAYER"_s ), inputParam );
+
+  QgsProcessingModelChildAlgorithm child1;
+  child1.setChildId( u"buffer"_s );
+  child1.setAlgorithmId( u"native:buffer"_s );
+  child1.addParameterSources( u"INPUT"_s, { QgsProcessingModelChildParameterSource::fromModelParameter( u"INPUT_LAYER"_s ) } );
+  child1.addParameterSources( u"DISTANCE"_s, { QgsProcessingModelChildParameterSource::fromStaticValue( 10.0 ) } );
+  model.addChildAlgorithm( child1 );
+
+  QgsProcessingModelChildAlgorithm child2;
+  child2.setChildId( u"centroids"_s );
+  child2.setAlgorithmId( u"native:centroids"_s );
+  child2.addParameterSources( u"INPUT"_s, { QgsProcessingModelChildParameterSource::fromChildOutput( u"buffer"_s, u"OUTPUT"_s ) } );
+
+  QgsProcessingModelOutput finalOutput( u"FINAL_OUTPUT"_s );
+  finalOutput.setChildId( u"centroids"_s );
+  finalOutput.setChildOutputName( u"OUTPUT"_s );
+  finalOutput.setDescription( u"Final centroids output"_s );
+  child2.setModelOutputs( { { u"FINAL_OUTPUT"_s, finalOutput } } );
+  model.addChildAlgorithm( child2 );
+
+  QVERIFY( model.childOutputIsRequired( u"buffer"_s, u"OUTPUT"_s ) );
+  QCOMPARE( model.dependsOnChildAlgorithms( u"centroids"_s ), QSet<QString> { u"buffer"_s } );
+  QCOMPARE( model.orderedOutputs().size(), 1 );
+  QCOMPARE( model.orderedOutputs().at( 0 ).name(), u"FINAL_OUTPUT"_s );
+
+  QgsVectorLayer *layer = new QgsVectorLayer( u"Point?crs=epsg:3111"_s, u"pts"_s, u"memory"_s );
+  QgsFeature f( layer->fields() );
+  f.setGeometry( QgsGeometry::fromPointXY( QgsPointXY( 100, 200 ) ) );
+  layer->dataProvider()->addFeature( f );
+
+  QgsProject project;
+  project.addMapLayer( layer );
+
+  QgsProcessingContext context;
+  context.setProject( &project );
+  QgsProcessingFeedback feedback;
+
+  QVariantMap params;
+  params.insert( u"INPUT_LAYER"_s, u"pts"_s );
+  params.insert( u"centroids:FINAL_OUTPUT"_s, QgsProcessing::TEMPORARY_OUTPUT );
+
+  bool ok = false;
+  const QVariantMap results = model.run( params, context, &feedback, &ok );
+  QVERIFY( ok );
+
+  const QString outputLayerId = results.value( u"final_centroids_output"_s ).toString();
+  QVERIFY( !outputLayerId.isEmpty() );
+
+  QCOMPARE( context.modelResult().intermediateOutputs().size(), 1 );
+  QVERIFY( context.sourceIsIntermediateModelOutput( context.modelResult().intermediateOutputs().at( 0 ) ) );
+  QVERIFY( context.temporaryLayerStore()->mapLayer( context.modelResult().intermediateOutputs().at( 0 ) ) );
+}
 
 void TestQgsProcessingModelAlgorithm::modelBranchPruning()
 {
@@ -1704,7 +1770,16 @@ void TestQgsProcessingModelAlgorithm::modelBranchPruning()
   algr4.setModelOutputs( outputsr4 );
   model1.addChildAlgorithm( algr4 );
 
-  QgsProcessingFeedback feedback;
+  QgsProcessingModelFeedback feedback;
+
+  QSignalSpy brokenSpy( &feedback, &QgsProcessingModelFeedback::childAlgorithmsBroken );
+  QSignalSpy preparingSpy( &feedback, &QgsProcessingModelFeedback::preparingChild );
+  QSignalSpy preparationFailedSpy( &feedback, &QgsProcessingModelFeedback::childPreparationFailed );
+  QSignalSpy childStartedSpy( &feedback, &QgsProcessingModelFeedback::childStarted );
+  QSignalSpy childFailedSpy( &feedback, &QgsProcessingModelFeedback::childExecutionFailed );
+  QSignalSpy childExecutedSpy( &feedback, &QgsProcessingModelFeedback::childExecutionSucceeded );
+  QSignalSpy prunedSpy( &feedback, &QgsProcessingModelFeedback::childPruned );
+
   QVariantMap params;
   // vector input
   params.insert( u"LAYER"_s, u"v1"_s );
@@ -1723,10 +1798,34 @@ void TestQgsProcessingModelAlgorithm::modelBranchPruning()
   QVERIFY( !results.contains( u"fill3:RASTER_OUTPUT2"_s ) );
   QVERIFY( !results.contains( u"fill4:RASTER_OUTPUT3"_s ) );
 
+  QCOMPARE( brokenSpy.size(), 0 );
+  QCOMPARE( preparingSpy.size(), 4 );
+  QSet< QString > expectedPrepared = { "buffer", "buffer3", "filter", "buffer2" };
+  QCOMPARE( feedback.preparedChildren(), expectedPrepared );
+  QCOMPARE( preparationFailedSpy.size(), 0 );
+  QCOMPARE( childStartedSpy.size(), 4 );
+  QCOMPARE( feedback.startedChildren(), expectedPrepared );
+  QCOMPARE( childFailedSpy.size(), 0 );
+  QCOMPARE( childExecutedSpy.size(), 4 );
+  QCOMPARE( feedback.successfulChildren(), expectedPrepared );
+  QCOMPARE( prunedSpy.size(), 3 );
+  QSet< QString > expectedPruned = { "fill4", "fill2", "fill3" };
+  QCOMPARE( feedback.prunedChildren(), expectedPruned );
+
+  QgsProcessingModelFeedback feedback2;
+
+  QSignalSpy brokenSpy2( &feedback2, &QgsProcessingModelFeedback::childAlgorithmsBroken );
+  QSignalSpy preparingSpy2( &feedback2, &QgsProcessingModelFeedback::preparingChild );
+  QSignalSpy preparationFailedSpy2( &feedback2, &QgsProcessingModelFeedback::childPreparationFailed );
+  QSignalSpy childStartedSpy2( &feedback2, &QgsProcessingModelFeedback::childStarted );
+  QSignalSpy childFailedSpy2( &feedback2, &QgsProcessingModelFeedback::childExecutionFailed );
+  QSignalSpy childExecutedSpy2( &feedback2, &QgsProcessingModelFeedback::childExecutionSucceeded );
+  QSignalSpy prunedSpy2( &feedback2, &QgsProcessingModelFeedback::childPruned );
+
   // raster input
   params.insert( u"LAYER"_s, u"R1"_s );
   context.modelResult().clear();
-  results = model1.run( params, context, &feedback );
+  results = model1.run( params, context, &feedback2 );
   // we should get the raster branch outputs only
   QVERIFY( !results.value( u"fill2:RASTER_OUTPUT"_s ).toString().isEmpty() );
   QVERIFY( !results.value( u"fill3:RASTER_OUTPUT2"_s ).toString().isEmpty() );
@@ -1734,6 +1833,20 @@ void TestQgsProcessingModelAlgorithm::modelBranchPruning()
   QVERIFY( !results.contains( u"buffer:BUFFER_OUTPUT"_s ) );
   QVERIFY( !results.contains( u"buffer2:BUFFER2_OUTPUT"_s ) );
   QVERIFY( !results.contains( u"buffer3:BUFFER3_OUTPUT"_s ) );
+
+  QCOMPARE( brokenSpy2.size(), 0 );
+  QCOMPARE( preparingSpy2.size(), 4 );
+  expectedPrepared = { "fill4", "filter", "fill3", "fill2" };
+  QCOMPARE( feedback2.preparedChildren(), expectedPrepared );
+  QCOMPARE( preparationFailedSpy2.size(), 0 );
+  QCOMPARE( childStartedSpy2.size(), 4 );
+  QCOMPARE( feedback2.startedChildren(), expectedPrepared );
+  QCOMPARE( childFailedSpy2.size(), 0 );
+  QCOMPARE( childExecutedSpy2.size(), 4 );
+  QCOMPARE( feedback2.successfulChildren(), expectedPrepared );
+  QCOMPARE( prunedSpy2.size(), 3 );
+  expectedPruned = { "buffer", "buffer3", "buffer2" };
+  QCOMPARE( feedback2.prunedChildren(), expectedPruned );
 }
 
 void TestQgsProcessingModelAlgorithm::modelBranchPruningConditional()
@@ -1773,24 +1886,75 @@ void TestQgsProcessingModelAlgorithm::modelBranchPruningConditional()
   model1.addChildAlgorithm( algc2 );
 
   QgsProcessingModelChildAlgorithm algc3;
-  algc2.setChildId( "exception" );
+  algc2.setChildId( "warning" );
   algc3.setAlgorithmId( "native:raisewarning" );
   algc3.setDependencies( QList<QgsProcessingModelChildDependency>() << QgsProcessingModelChildDependency( u"branch"_s, u"name2"_s ) );
   model1.addChildAlgorithm( algc3 );
 
-  QgsProcessingFeedback feedback;
+  QgsProcessingModelFeedback feedback;
+
+  QSignalSpy brokenSpy( &feedback, &QgsProcessingModelFeedback::childAlgorithmsBroken );
+  QSignalSpy preparingSpy( &feedback, &QgsProcessingModelFeedback::preparingChild );
+  QSignalSpy preparationFailedSpy( &feedback, &QgsProcessingModelFeedback::childPreparationFailed );
+  QSignalSpy childStartedSpy( &feedback, &QgsProcessingModelFeedback::childStarted );
+  QSignalSpy childFailedSpy( &feedback, &QgsProcessingModelFeedback::childExecutionFailed );
+  QSignalSpy childExecutedSpy( &feedback, &QgsProcessingModelFeedback::childExecutionSucceeded );
+  QSignalSpy prunedSpy( &feedback, &QgsProcessingModelFeedback::childPruned );
+
   const QVariantMap params;
   bool ok = false;
   QVariantMap results = model1.run( params, context, &feedback, &ok );
   QVERIFY( !ok ); // the branch with the exception should be hit
 
+  QCOMPARE( brokenSpy.size(), 0 );
+  QCOMPARE( preparingSpy.size(), 2 );
+  QSet< QString > expectedPrepared = { "exception", "branch" };
+  QCOMPARE( feedback.preparedChildren(), expectedPrepared );
+  QCOMPARE( preparationFailedSpy.size(), 0 );
+  QCOMPARE( childStartedSpy.size(), 2 );
+  QCOMPARE( feedback.startedChildren(), expectedPrepared );
+  QCOMPARE( childFailedSpy.size(), 1 );
+  QSet< QString > expectedFailed = { "exception" };
+  QCOMPARE( feedback.failedChildren(), expectedFailed );
+  QCOMPARE( childExecutedSpy.size(), 1 );
+  QSet< QString > expectedSuccess = { "branch" };
+  QCOMPARE( feedback.successfulChildren(), expectedSuccess );
+  QCOMPARE( prunedSpy.size(), 1 );
+  QSet< QString > expectedPruned = { "native:raisewarning_1" };
+  QCOMPARE( feedback.prunedChildren(), expectedPruned );
+
   // flip the condition results
   context.expressionContext().scope( 0 )->setVariable( u"var1"_s, 0 );
   context.expressionContext().scope( 0 )->setVariable( u"var2"_s, 1 );
 
+  QgsProcessingModelFeedback feedback2;
+
+  QSignalSpy brokenSpy2( &feedback2, &QgsProcessingModelFeedback::childAlgorithmsBroken );
+  QSignalSpy preparingSpy2( &feedback2, &QgsProcessingModelFeedback::preparingChild );
+  QSignalSpy preparationFailedSpy2( &feedback2, &QgsProcessingModelFeedback::childPreparationFailed );
+  QSignalSpy childStartedSpy2( &feedback2, &QgsProcessingModelFeedback::childStarted );
+  QSignalSpy childFailedSpy2( &feedback2, &QgsProcessingModelFeedback::childExecutionFailed );
+  QSignalSpy childExecutedSpy2( &feedback2, &QgsProcessingModelFeedback::childExecutionSucceeded );
+  QSignalSpy prunedSpy2( &feedback2, &QgsProcessingModelFeedback::childPruned );
+
   context.modelResult().clear();
-  results = model1.run( params, context, &feedback, &ok );
+  results = model1.run( params, context, &feedback2, &ok );
   QVERIFY( ok ); // the branch with the exception should NOT be hit
+
+  QCOMPARE( brokenSpy2.size(), 0 );
+  QCOMPARE( preparingSpy2.size(), 2 );
+  expectedPrepared = { "native:raisewarning_1", "branch" };
+  QCOMPARE( feedback2.preparedChildren(), expectedPrepared );
+  QCOMPARE( preparationFailedSpy2.size(), 0 );
+  QCOMPARE( childStartedSpy2.size(), 2 );
+  QCOMPARE( feedback2.startedChildren(), expectedPrepared );
+  QCOMPARE( childFailedSpy2.size(), 0 );
+  QCOMPARE( childExecutedSpy2.size(), 2 );
+  expectedSuccess = { "native:raisewarning_1", "branch" };
+  QCOMPARE( feedback2.successfulChildren(), expectedSuccess );
+  QCOMPARE( prunedSpy2.size(), 1 );
+  expectedPruned = { "exception" };
+  QCOMPARE( feedback2.prunedChildren(), expectedPruned );
 }
 
 void TestQgsProcessingModelAlgorithm::modelWithProviderWithLimitedTypes()
@@ -2629,14 +2793,14 @@ void TestQgsProcessingModelAlgorithm::modelDependencies()
 {
   const QgsProcessingModelChildDependency dep( u"childId"_s, u"branch"_s );
 
-  QCOMPARE( dep.childId, u"childId"_s );
+  QCOMPARE( dep.fromChildId, u"childId"_s );
   QCOMPARE( dep.conditionalBranch, u"branch"_s );
 
   const QVariant v = dep.toVariant();
   QgsProcessingModelChildDependency dep2;
   QVERIFY( dep2.loadVariant( v.toMap() ) );
 
-  QCOMPARE( dep2.childId, u"childId"_s );
+  QCOMPARE( dep2.fromChildId, u"childId"_s );
   QCOMPARE( dep2.conditionalBranch, u"branch"_s );
 
   QVERIFY( dep == dep2 );
@@ -2646,10 +2810,10 @@ void TestQgsProcessingModelAlgorithm::modelDependencies()
   QVERIFY( !( dep == dep2 ) );
   QVERIFY( dep != dep2 );
   dep2.conditionalBranch = u"branch"_s;
-  dep2.childId = u"c"_s;
+  dep2.fromChildId = u"c"_s;
   QVERIFY( !( dep == dep2 ) );
   QVERIFY( dep != dep2 );
-  dep2.childId = u"childId"_s;
+  dep2.fromChildId = u"childId"_s;
   QVERIFY( dep == dep2 );
   QVERIFY( !( dep != dep2 ) );
 }
@@ -2658,7 +2822,9 @@ void TestQgsProcessingModelAlgorithm::modelSource()
 {
   QgsProcessingModelChildParameterSource source;
   source.setExpression( u"expression"_s );
+  Q_NOWARN_DEPRECATED_PUSH
   source.setExpressionText( u"expression string"_s );
+  Q_NOWARN_DEPRECATED_POP
   source.setOutputName( u"output name "_s );
   source.setStaticValue( QString( "value" ) );
   source.setOutputChildId( u"output child id"_s );
@@ -2675,7 +2841,9 @@ void TestQgsProcessingModelAlgorithm::modelSource()
   ds >> res;
 
   QCOMPARE( res.expression(), u"expression"_s );
+  Q_NOWARN_DEPRECATED_PUSH
   QCOMPARE( res.expressionText(), u"expression string"_s );
+  Q_NOWARN_DEPRECATED_POP
   QCOMPARE( res.outputName(), u"output name "_s );
   QCOMPARE( res.staticValue().toString(), u"value"_s );
   QCOMPARE( res.outputChildId(), u"output child id"_s );

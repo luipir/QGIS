@@ -17,6 +17,7 @@
 #include "qgsapplayerhandling.h"
 
 #include "qgisapp.h"
+#include "qgsfilefiltergenerator.h"
 #include "qgsfileutils.h"
 #include "qgsmapcanvas.h"
 #include "qgsmaplayer.h"
@@ -217,7 +218,7 @@ void QgsAppLayerHandling::postProcessAddedLayer( QgsMapLayer *layer )
           // if overview of the virtual point cloud exists set the zoom out behavior to show it
           if ( const QgsVirtualPointCloudProvider *vpcProvider = dynamic_cast<QgsVirtualPointCloudProvider *>( pcLayer->dataProvider() ) )
           {
-            renderer3D->setZoomOutBehavior( vpcProvider->overview() ? Qgis::PointCloudZoomOutRenderBehavior::RenderOverview : Qgis::PointCloudZoomOutRenderBehavior::RenderExtents );
+            renderer3D->setZoomOutBehavior( vpcProvider->overviews().isEmpty() ? Qgis::PointCloudZoomOutRenderBehavior::RenderExtents : Qgis::PointCloudZoomOutRenderBehavior::RenderOverview );
           }
           layer->setRenderer3D( renderer3D.release() );
         }
@@ -1499,7 +1500,8 @@ template<typename T> QList<T *> QgsAppLayerHandling::addLayerPrivate( Qgis::Laye
     // contain at most one single layer
     QgsMapLayerFactory::LayerOptions options( QgsProject::instance()->transformContext() );
     options.loadDefaultStyle = false;
-    result.push_back( qobject_cast<T *>( QgsMapLayerFactory::createLayer( uri, name, type, options, providerKey ) ) );
+    options.loadAllStoredStyles = true;
+    result.push_back( qobject_cast<T *>( QgsMapLayerFactory::createLayer( uri, name, type, options, providerKey ).release() ) );
     if ( !result.isEmpty() )
     {
       QString base( baseName );
@@ -1859,7 +1861,8 @@ void QgsAppLayerHandling::loadStyleFromFile( const QList<QgsMapLayer *> &layers 
       QgsSettings settings;
       const QString lastUsedDir = settings.value( u"style/lastStyleDir"_s, QDir::homePath() ).toString();
 
-      filePath = QFileDialog::getOpenFileName( nullptr, QObject::tr( "Load Layer Properties from Style File" ), lastUsedDir, QObject::tr( "QGIS Layer Style File" ) + u" (*.qml)"_s );
+      filePath
+        = QFileDialog::getOpenFileName( nullptr, QObject::tr( "Load Layer Properties from Style File" ), lastUsedDir, QgsFileFilterGenerator::fileFilter( QgsFileFilterGenerator::StandardFileFormat::QML ) );
       if ( filePath.isEmpty() )
         return;
 

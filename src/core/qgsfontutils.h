@@ -23,6 +23,8 @@
 #include <QFont>
 #include <QString>
 
+class QgsSettingsEntryStringList;
+
 class QMimeData;
 
 /**
@@ -146,7 +148,7 @@ class CORE_EXPORT QgsFontUtils
      * Caller takes responsibility for deleting the returned object.
      * \see fromMimeData()
      */
-    static QMimeData *toMimeData( const QFont &font ) SIP_FACTORY;
+    static std::unique_ptr<QMimeData> toMimeData( const QFont &font );
 
     /**
      * Attempts to parse the provided mime \a data as a QFont.
@@ -211,6 +213,10 @@ class CORE_EXPORT QgsFontUtils
      * \since QGIS 3.34
      */
     static QFont createFont( const QString &family, int pointSize = -1, int weight = -1, bool italic = false );
+
+#ifndef SIP_RUN
+    static const QgsSettingsEntryStringList *settingsRecentFontFamilies SIP_SKIP;
+#endif
 };
 
 // clazy:excludeall=qstring-allocations

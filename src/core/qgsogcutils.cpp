@@ -14,6 +14,7 @@
  ***************************************************************************/
 #include "qgsogcutils.h"
 
+#include <functional>
 #include <memory>
 #include <ogr_api.h>
 
@@ -1819,17 +1820,17 @@ QColor QgsOgcUtils::colorFromOgcFill( const QDomElement &fillElement )
 }
 
 
-QgsExpression *QgsOgcUtils::expressionFromOgcFilter( const QDomElement &element, QgsVectorLayer *layer )
+std::unique_ptr<QgsExpression> QgsOgcUtils::expressionFromOgcFilter( const QDomElement &element, QgsVectorLayer *layer )
 {
   return expressionFromOgcFilter( element, QgsOgcUtils::FILTER_OGC_1_0, layer );
 }
 
-QgsExpression *QgsOgcUtils::expressionFromOgcFilter( const QDomElement &element, const FilterVersion version, QgsVectorLayer *layer )
+std::unique_ptr<QgsExpression> QgsOgcUtils::expressionFromOgcFilter( const QDomElement &element, const FilterVersion version, QgsVectorLayer *layer )
 {
   if ( element.isNull() || !element.hasChildNodes() )
     return nullptr;
 
-  QgsExpression *expr = new QgsExpression();
+  auto expr = std::make_unique<QgsExpression>();
 
   // check if it is a single string value not having DOM elements
   // that express OGC operators
@@ -2239,11 +2240,45 @@ QDomElement QgsOgcUtilsExprToFilter::expressionUnaryOperatorToOgcFilter( const Q
 
 QDomElement QgsOgcUtilsExprToFilter::expressionBinaryOperatorToOgcFilter( const QgsExpressionNodeBinaryOperator *node, QgsExpression *expression, const QgsExpressionContext *context )
 {
+  QgsExpressionNodeBinaryOperator::BinaryOperator op = node->op();
+
+  // Special handling for concatenation operator (||)
+  if ( op == QgsExpressionNodeBinaryOperator::boConcat )
+  {
+    QDomElement funcElem = mDoc.createElement( mFilterPrefix + u":Function"_s );
+    funcElem.setAttribute( u"name"_s, u"Concatenate"_s );
+
+    std::function<bool( const QgsExpressionNode * )> appendParts = [&]( const QgsExpressionNode *n ) -> bool {
+      if ( n->nodeType() == QgsExpressionNode::ntBinaryOperator )
+      {
+        const auto *binNode = static_cast<const QgsExpressionNodeBinaryOperator *>( n );
+        if ( binNode->op() == QgsExpressionNodeBinaryOperator::boConcat )
+        {
+          return appendParts( binNode->opLeft() ) && appendParts( binNode->opRight() );
+        }
+      }
+
+      // Try to convert the expression node to an OGC filter element
+      QDomElement subElem = expressionNodeToOgcFilter( n, expression, context );
+
+      if ( subElem.isNull() )
+      {
+        return false;
+      }
+      funcElem.appendChild( subElem );
+      return true;
+    };
+
+    if ( !appendParts( node ) )
+    {
+      return QDomElement(); // Return empty element if any part of the concatenation could not be converted
+    }
+    return funcElem;
+  }
+  // Handle other binary operators
   const QDomElement leftElem = expressionNodeToOgcFilter( node->opLeft(), expression, context );
   if ( !mErrorMessage.isEmpty() )
     return QDomElement();
-
-  QgsExpressionNodeBinaryOperator::BinaryOperator op = node->op();
 
   // before right operator is parsed: to allow NULL handling
   if ( op == QgsExpressionNodeBinaryOperator::boIs || op == QgsExpressionNodeBinaryOperator::boIsNot )
@@ -2456,13 +2491,47 @@ static QString tagNameForSpatialOperator( const QString &fnName )
   return BINARY_SPATIAL_OPS_MAP()->value( fnName );
 }
 
+Q_GLOBAL_STATIC_WITH_ARGS(
+  QgsStringMap,
+  OGC_FUNCTIONS_MAP,
+  (
+    { { "lower"_L1, "strToLowerCase"_L1 },
+      { "upper"_L1, "strToUpperCase"_L1 },
+      { "trim"_L1, "strTrim"_L1 },
+      { "if"_L1, "if_then_else"_L1 },
+      { "exp"_L1, "exp"_L1 },
+      { "floor"_L1, "floor"_L1 },
+      { "ceil"_L1, "ceil"_L1 },
+      { "round"_L1, "round"_L1 },
+      { "sin"_L1, "sin"_L1 },
+      { "cos"_L1, "cos"_L1 },
+      { "tan"_L1, "tan"_L1 },
+      { "asin"_L1, "asin"_L1 },
+      { "acos"_L1, "acos"_L1 },
+      { "atan"_L1, "atan"_L1 },
+      { "attribute"_L1, "attribute"_L1 },
+      { "get_feature"_L1, "get_feature"_L1 } }
+  )
+)
+
+static bool isSupportedOgcFunction( const QString &fnName )
+{
+  return OGC_FUNCTIONS_MAP()->contains( fnName );
+}
+
+static QString ogcFunctionName( const QString &fnName )
+{
+  return OGC_FUNCTIONS_MAP()->value( fnName );
+}
+
 static bool isGeometryColumn( const QgsExpressionNode *node )
 {
   if ( node->nodeType() != QgsExpressionNode::ntFunction )
     return false;
 
   const QgsExpressionNodeFunction *fn = static_cast<const QgsExpressionNodeFunction *>( node );
-  QgsExpressionFunction *fd = QgsExpression::Functions()[fn->fnIndex()];
+  const QgsExpression::SharedFunctionPtr fd = fn->function();
+
   return fd->name() == "$geometry"_L1 || ( fd->name() == "var"_L1 && fn->referencedVariables().contains( "geometry"_L1 ) );
 }
 
@@ -2474,8 +2543,8 @@ static QgsGeometry geometryFromConstExpr( const QgsExpressionNode *node )
   if ( node->nodeType() == QgsExpressionNode::ntFunction )
   {
     const QgsExpressionNodeFunction *fnNode = static_cast<const QgsExpressionNodeFunction *>( node );
-    QgsExpressionFunction *fnDef = QgsExpression::Functions()[fnNode->fnIndex()];
-    if ( fnDef->name() == "geom_from_wkt"_L1 )
+    const QgsExpression::SharedFunctionPtr fd = fnNode->function();
+    if ( fd->name() == "geom_from_wkt"_L1 )
     {
       const QList<QgsExpressionNode *> &args = fnNode->args()->list();
       if ( args[0]->nodeType() == QgsExpressionNode::ntLiteral )
@@ -2491,7 +2560,7 @@ static QgsGeometry geometryFromConstExpr( const QgsExpressionNode *node )
 
 QDomElement QgsOgcUtilsExprToFilter::expressionFunctionToOgcFilter( const QgsExpressionNodeFunction *node, QgsExpression *expression, const QgsExpressionContext *context )
 {
-  QgsExpressionFunction *fd = QgsExpression::Functions()[node->fnIndex()];
+  const QgsExpression::SharedFunctionPtr fd = node->function();
 
   if ( fd->name() == "intersects_bbox"_L1 )
   {
@@ -2557,7 +2626,7 @@ QDomElement QgsOgcUtilsExprToFilter::expressionFunctionToOgcFilter( const QgsExp
     }
 
     const QgsExpressionNodeFunction *otherFn = static_cast<const QgsExpressionNodeFunction *>( otherNode );
-    QgsExpressionFunction *otherFnDef = QgsExpression::Functions()[otherFn->fnIndex()];
+    const QgsExpression::SharedFunctionPtr otherFnDef = otherFn->function();
     if ( otherFnDef->name() == "geom_from_wkt"_L1 )
     {
       QgsExpressionNode *firstFnArg = otherFn->args()->list()[0];
@@ -2641,20 +2710,24 @@ QDomElement QgsOgcUtilsExprToFilter::expressionFunctionToOgcFilter( const QgsExp
     return QDomElement();
   }
 
-  // this is somehow wrong - we are just hoping that the other side supports the same functions as we do...
-  QDomElement funcElem = mDoc.createElement( mFilterPrefix + ":Function" );
-  funcElem.setAttribute( u"name"_s, fd->name() );
-  const auto constList = node->args()->list();
-  for ( QgsExpressionNode *n : constList )
+  if ( isSupportedOgcFunction( fd->name() ) )
   {
-    const QDomElement childElem = expressionNodeToOgcFilter( n, expression, context );
-    if ( !mErrorMessage.isEmpty() )
-      return QDomElement();
+    QDomElement funcElem = mDoc.createElement( mFilterPrefix + ":Function" );
+    funcElem.setAttribute( u"name"_s, ogcFunctionName( fd->name() ) );
+    const auto constList = node->args()->list();
+    for ( QgsExpressionNode *n : constList )
+    {
+      const QDomElement childElem = expressionNodeToOgcFilter( n, expression, context );
+      if ( !mErrorMessage.isEmpty() )
+        return QDomElement();
 
-    funcElem.appendChild( childElem );
+      funcElem.appendChild( childElem );
+    }
+    return funcElem;
   }
 
-  return funcElem;
+  mErrorMessage = QObject::tr( "Function not supported." );
+  return QDomElement();
 }
 
 //
@@ -3654,7 +3727,9 @@ QgsExpressionNodeBinaryOperator *QgsOgcUtilsExpressionFromFilter::nodeBinaryOper
 QgsExpressionNodeFunction *QgsOgcUtilsExpressionFromFilter::nodeSpatialOperatorFromOgcFilter( const QDomElement &element )
 {
   // we are exploiting the fact that our function names are the same as the XML tag names
-  const int opIdx = QgsExpression::functionIndex( element.tagName().toLower() );
+  const QgsExpression::FunctionListSnapshot functions = QgsExpression::getFunctionsSnapshot();
+
+  const int opIdx = functions->functionIndex( element.tagName().toLower() );
 
   auto gml2Args = std::make_unique<QgsExpressionNode::NodeList>();
   QDomElement childElem = element.firstChildElement();
@@ -3679,8 +3754,8 @@ QgsExpressionNodeFunction *QgsOgcUtilsExpressionFromFilter::nodeSpatialOperatorF
   }
 
   auto opArgs = std::make_unique<QgsExpressionNode::NodeList>();
-  opArgs->append( new QgsExpressionNodeFunction( QgsExpression::functionIndex( u"$geometry"_s ), new QgsExpressionNode::NodeList() ) );
-  opArgs->append( new QgsExpressionNodeFunction( QgsExpression::functionIndex( u"geomFromGML"_s ), gml2Args.release() ) );
+  opArgs->append( new QgsExpressionNodeFunction( functions->functionIndex( u"$geometry"_s ), new QgsExpressionNode::NodeList() ) );
+  opArgs->append( new QgsExpressionNodeFunction( functions->functionIndex( u"geomFromGML"_s ), gml2Args.release() ) );
 
   return new QgsExpressionNodeFunction( opIdx, opArgs.release() );
 }
@@ -3827,9 +3902,10 @@ QgsExpressionNodeFunction *QgsOgcUtilsExpressionFromFilter::nodeFunctionFromOgcF
     return nullptr;
   }
 
-  for ( int i = 0; i < QgsExpression::Functions().size(); i++ )
+  const QgsExpression::FunctionListSnapshot functions = QgsExpression::getFunctionsSnapshot();
+  for ( int i = 0; i < functions->size(); i++ )
   {
-    const QgsExpressionFunction *funcDef = QgsExpression::Functions()[i];
+    const QgsExpression::SharedFunctionPtr funcDef = functions->getFunction( i );
 
     if ( element.attribute( u"name"_s ) != funcDef->name() )
       continue;
@@ -3913,11 +3989,24 @@ QgsOgcCrsUtils::CRSFlavor QgsOgcCrsUtils::parseCrsName( const QString &crsName, 
     return CRSFlavor::HTTP_EPSG_DOT_XML;
   }
 
-  const thread_local QRegularExpression re_ogc_urn( QRegularExpression::anchoredPattern( u"urn:ogc:def:crs:([^:]+).+(?<=:)([^:]+)"_s ), QRegularExpression::CaseInsensitiveOption );
-  if ( const QRegularExpressionMatch match = re_ogc_urn.match( crsName ); match.hasMatch() )
+  // urn with AUTHORITY:CODE - this skips version and does not even have empty space for it
+  const thread_local QRegularExpression re_ogc_urn_without_version( QRegularExpression::anchoredPattern( u"urn:ogc:def:crs:([^:]+):([^:]+)"_s ), QRegularExpression::CaseInsensitiveOption );
+  if ( const QRegularExpressionMatch match = re_ogc_urn_without_version.match( crsName ); match.hasMatch() )
   {
     authority = match.captured( 1 );
     code = match.captured( 2 );
+    return CRSFlavor::OGC_URN;
+  }
+
+  // urn with AUTHORITY:[VERSION]:CODE
+  const thread_local QRegularExpression re_ogc_urn( QRegularExpression::anchoredPattern( u"urn:ogc:def:crs:([^:]+):([^:]*):([^:]+)"_s ), QRegularExpression::CaseInsensitiveOption );
+  if ( const QRegularExpressionMatch match = re_ogc_urn.match( crsName ); match.hasMatch() )
+  {
+    authority = match.captured( 1 );
+    const QString version = match.captured( 2 );
+    code = match.captured( 3 );
+    if ( authority.compare( u"IAU"_s, Qt::CaseInsensitive ) == 0 && !version.isEmpty() )
+      authority = u"%1_%2"_s.arg( authority, version );
     return CRSFlavor::OGC_URN;
   }
 

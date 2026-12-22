@@ -18,6 +18,7 @@
 #include "qgswmsdimensiondialog.h"
 
 #include "qgsfieldcombobox.h"
+#include "qgshelp.h"
 #include "qgsvectorlayer.h"
 
 #include <QPushButton>
@@ -50,10 +51,14 @@ QgsWmsDimensionDialog::QgsWmsDimensionDialog( QgsVectorLayer *layer, QStringList
 
   connect( buttonBox, &QDialogButtonBox::accepted, this, &QgsWmsDimensionDialog::accept );
   connect( buttonBox, &QDialogButtonBox::rejected, this, &QgsWmsDimensionDialog::reject );
+  connect( buttonBox, &QDialogButtonBox::helpRequested, this, [] { QgsHelp::openHelp( u"working_with_vector/vector_properties.html#vectorservermenu"_s ); } );
   connect( mFieldComboBox, &QgsFieldComboBox::fieldChanged, this, &QgsWmsDimensionDialog::fieldChanged );
   connect( mEndFieldComboBox, &QgsFieldComboBox::fieldChanged, this, &QgsWmsDimensionDialog::fieldChanged );
   connect( mNameComboBox, &QComboBox::editTextChanged, this, &QgsWmsDimensionDialog::nameChanged );
   connect( mDefaultDisplayComboBox, qOverload<int>( &QComboBox::currentIndexChanged ), this, &QgsWmsDimensionDialog::defaultDisplayChanged );
+  connect( mUseIntervalGroupBox, &QGroupBox::toggled, this, &QgsWmsDimensionDialog::updateIntervalResolutionPreview );
+  connect( mResolutionComboBox, qOverload<int>( &QComboBox::currentIndexChanged ), this, &QgsWmsDimensionDialog::resolutionTypeChanged );
+  connect( mCustomResolutionLineEdit, &QLineEdit::textChanged, this, &QgsWmsDimensionDialog::updateIntervalResolutionPreview );
 
   // Set available names
   const QMetaEnum pnMetaEnum( QMetaEnum::fromType<QgsMapLayerServerProperties::PredefinedWmsDimensionName>() );
@@ -68,16 +73,24 @@ QgsWmsDimensionDialog::QgsWmsDimensionDialog( QgsVectorLayer *layer, QStringList
 
   // Set default display combobox
   mDefaultDisplayComboBox->clear();
-  QMap<int, QString> defaultDisplayLabels = QgsMapLayerServerProperties::wmsDimensionDefaultDisplayLabels();
-  for ( auto it = defaultDisplayLabels.constBegin(); it != defaultDisplayLabels.constEnd(); it++ )
+  QMap<Qgis::WmsDimensionDefaultDisplay, QString> defaultDisplayDescriptions = QgsMapLayerServerProperties::wmsDimensionDefaultDisplayDescriptions();
+  for ( auto it = defaultDisplayDescriptions.constBegin(); it != defaultDisplayDescriptions.constEnd(); it++ )
   {
-    mDefaultDisplayComboBox->addItem( it.value(), QVariant( it.key() ) );
+    mDefaultDisplayComboBox->addItem( it.value(), QVariant( static_cast<int>( it.key() ) ) );
   }
   // Set default display to All values
-  mDefaultDisplayComboBox->setCurrentIndex( mDefaultDisplayComboBox->findData( QVariant( QgsMapLayerServerProperties::WmsDimensionInfo::AllValues ) ) );
+  mDefaultDisplayComboBox->setCurrentIndex( mDefaultDisplayComboBox->findData( QVariant( static_cast<int>( Qgis::WmsDimensionDefaultDisplay::AllValues ) ) ) );
 
   mReferenceValueLabel->setEnabled( false );
   mReferenceValueComboBox->setEnabled( false );
+
+  // Resolution options
+  for ( Qgis::WmsDimensionResolutionType resolutionType : qgsEnumList<Qgis::WmsDimensionResolutionType>() )
+  {
+    mResolutionComboBox->addItem( QgsMapLayerServerProperties::WmsDimensionInfo::resolutionTypeToString( resolutionType ), QVariant::fromValue( resolutionType ) );
+  }
+  // Set default resolution to Disabled
+  mResolutionComboBox->setCurrentIndex( mResolutionComboBox->findData( QVariant::fromValue( Qgis::WmsDimensionResolutionType::Disabled ) ) );
 
   fieldChanged();
 }
@@ -102,13 +115,13 @@ void QgsWmsDimensionDialog::setInfo( const QgsMapLayerServerProperties::WmsDimen
   mUnitsLineEdit->setText( info.units );
   mUnitSymbolLineEdit->setText( info.unitSymbol );
 
-  mDefaultDisplayComboBox->setCurrentIndex( mDefaultDisplayComboBox->findData( QVariant( info.defaultDisplayType ) ) );
-  if ( info.defaultDisplayType == QgsMapLayerServerProperties::WmsDimensionInfo::ReferenceValue )
+  mDefaultDisplayComboBox->setCurrentIndex( mDefaultDisplayComboBox->findData( QVariant( static_cast<int>( info.defaultDisplayType ) ) ) );
+  if ( info.defaultDisplayType == Qgis::WmsDimensionDefaultDisplay::ReferenceValue )
   {
-    const int referenceValueIndex = mReferenceValueComboBox->findData( info.referenceValue );
+    const int referenceValueIndex = mReferenceValueComboBox->findData( info.referenceValue() );
     if ( referenceValueIndex == -1 )
     {
-      mReferenceValueComboBox->setEditText( info.referenceValue.toString() );
+      mReferenceValueComboBox->setEditText( info.referenceValue().toString() );
     }
     else
     {
@@ -119,6 +132,10 @@ void QgsWmsDimensionDialog::setInfo( const QgsMapLayerServerProperties::WmsDimen
   {
     mReferenceValueComboBox->setCurrentIndex( 0 );
   }
+
+  mUseIntervalGroupBox->setChecked( info.useInterval );
+  mResolutionComboBox->setCurrentIndex( mResolutionComboBox->findData( QVariant::fromValue( info.resolutionType ) ) );
+  mCustomResolutionLineEdit->setText( info.customResolution );
 }
 
 QgsMapLayerServerProperties::WmsDimensionInfo QgsWmsDimensionDialog::info() const
@@ -137,8 +154,18 @@ QgsMapLayerServerProperties::WmsDimensionInfo QgsWmsDimensionDialog::info() cons
   {
     refValue = mReferenceValueComboBox->currentData();
   }
-  return QgsMapLayerServerProperties::
-    WmsDimensionInfo( name, mFieldComboBox->currentField(), mEndFieldComboBox->currentField(), mUnitsLineEdit->text(), mUnitSymbolLineEdit->text(), mDefaultDisplayComboBox->currentData().toInt(), refValue );
+  return QgsMapLayerServerProperties::WmsDimensionInfo(
+    name,
+    mFieldComboBox->currentField(),
+    mEndFieldComboBox->currentField(),
+    mUnitsLineEdit->text(),
+    mUnitSymbolLineEdit->text(),
+    static_cast<Qgis::WmsDimensionDefaultDisplay>( mDefaultDisplayComboBox->currentData().toInt() ),
+    refValue,
+    mUseIntervalGroupBox->isChecked(),
+    static_cast<Qgis::WmsDimensionResolutionType>( mResolutionComboBox->currentData().toInt() ),
+    mCustomResolutionLineEdit->text()
+  );
 }
 
 void QgsWmsDimensionDialog::nameChanged( const QString &name )
@@ -198,6 +225,7 @@ void QgsWmsDimensionDialog::nameChanged( const QString &name )
     mEndFieldComboBox->setFilters( QgsFieldProxyModel::AllTypes );
   }
 
+  resetIntervalControls();
   fieldChanged();
 }
 
@@ -223,6 +251,10 @@ void QgsWmsDimensionDialog::fieldChanged()
   {
     mReferenceValueComboBox->addItem( v.toString(), v );
   }
+
+  mCurrentMinimumValue = values.first();
+  mCurrentMaximumValue = values.last();
+  updateIntervalResolutionPreview();
 }
 
 void QgsWmsDimensionDialog::defaultDisplayChanged( int index )
@@ -236,5 +268,66 @@ void QgsWmsDimensionDialog::defaultDisplayChanged( int index )
   {
     mReferenceValueLabel->setEnabled( false );
     mReferenceValueComboBox->setEnabled( false );
+  }
+}
+
+void QgsWmsDimensionDialog::resolutionTypeChanged( int )
+{
+  bool enabled = mResolutionComboBox->currentData() == QVariant::fromValue( Qgis::WmsDimensionResolutionType::Custom );
+  mCustomResolutionLabel->setEnabled( enabled );
+  mCustomResolutionLineEdit->setEnabled( enabled );
+  updateIntervalResolutionPreview();
+}
+
+void QgsWmsDimensionDialog::resetIntervalControls()
+{
+  mUseIntervalGroupBox->setChecked( false );
+  mResolutionComboBox->setCurrentIndex( mResolutionComboBox->findData( QVariant::fromValue( Qgis::WmsDimensionResolutionType::Disabled ) ) );
+  mCustomResolutionLineEdit->setText( u""_s );
+}
+
+void QgsWmsDimensionDialog::updateIntervalResolutionPreview()
+{
+  bool resolutionOk = true; // Only obtaining false we will change the text color
+
+  if ( mUseIntervalGroupBox->isChecked() )
+  {
+    mResolutionPreviewLabel->setText( u"%1: '%2'"_s.arg(
+      QObject::tr( "Preview" ),
+      QgsMapLayerServerProperties::WmsDimensionInfo::
+        intervalResolutionString( mCurrentMinimumValue, mCurrentMaximumValue, static_cast<Qgis::WmsDimensionResolutionType>( mResolutionComboBox->currentData().toInt() ), mCustomResolutionLineEdit->text() )
+    ) );
+
+    if ( mResolutionComboBox->currentData() == QVariant::fromValue( Qgis::WmsDimensionResolutionType::Disabled ) )
+    {
+      // Just the interval will be shown as human readable, and resolution won't be validated
+      mResolutionPreviewLabel->setToolTip( QgsMapLayerServerProperties::WmsDimensionInfo::intervalDisplayString( mCurrentMinimumValue, mCurrentMaximumValue ) );
+    }
+    else
+    {
+      // Validate resolution and show human readable version of the interval/resolution
+      mResolutionPreviewLabel->setToolTip(
+        QgsMapLayerServerProperties::WmsDimensionInfo::intervalResolutionDisplayString(
+          mCurrentMinimumValue, mCurrentMaximumValue, static_cast<Qgis::WmsDimensionResolutionType>( mResolutionComboBox->currentData().toInt() ), mCustomResolutionLineEdit->text(), resolutionOk
+        )
+      );
+    }
+
+    mResolutionPreviewLabel->setEnabled( true );
+  }
+  else
+  {
+    mResolutionPreviewLabel->setText( QObject::tr( "No preview" ) );
+    mResolutionPreviewLabel->setToolTip( QString() );
+    mResolutionPreviewLabel->setEnabled( false );
+  }
+
+  if ( resolutionOk )
+  {
+    mResolutionPreviewLabel->setStyleSheet( QString() );
+  }
+  else
+  {
+    mResolutionPreviewLabel->setStyleSheet( u"color: rgba(255, 6, 10, 255);"_s );
   }
 }

@@ -17,6 +17,7 @@
 
 #include "qgsapplication.h"
 #include "qgsmessagelog.h"
+#include "qgsmodelchildalgorithmwidgets.h"
 #include "qgsmodelgraphicitem.h"
 #include "qgsmodelgraphicsscene.h"
 #include "qgsmodelgraphicsview.h"
@@ -29,7 +30,9 @@
 #include "qgsprocessingmodelgroupbox.h"
 #include "qgsprocessingmodeloutput.h"
 #include "qgsprocessingmodelparameter.h"
+#include "qgsprocessingparameterdefinitionwidget.h"
 #include "qgsprocessingparameters.h"
+#include "qgsprocessingwidgetwrapper.h"
 
 #include <QApplication>
 #include <QGraphicsSceneHoverEvent>
@@ -39,6 +42,7 @@
 #include <QPalette>
 #include <QPicture>
 #include <QString>
+#include <QStyleOptionGraphicsItem>
 #include <QSvgRenderer>
 
 #include "moc_qgsmodelcomponentgraphicitem.cpp"
@@ -124,7 +128,7 @@ void QgsModelComponentGraphicItem::setFont( const QFont &font )
   update();
 }
 
-void QgsModelComponentGraphicItem::moveComponentBy( qreal dx, qreal dy )
+void QgsModelComponentGraphicItem::moveComponentBy( qreal dx, qreal dy, const QList<QGraphicsItem *> & )
 {
   setPos( mComponent->position().x() + dx, mComponent->position().y() + dy );
   mComponent->setPosition( pos() );
@@ -137,7 +141,7 @@ void QgsModelComponentGraphicItem::moveComponentBy( qreal dx, qreal dy )
   emit updateArrowPaths();
 }
 
-void QgsModelComponentGraphicItem::previewItemMove( qreal dx, qreal dy )
+void QgsModelComponentGraphicItem::previewItemMove( qreal dx, qreal dy, const QList<QGraphicsItem *> & )
 {
   setPos( mComponent->position().x() + dx, mComponent->position().y() + dy );
   emit updateArrowPaths();
@@ -317,7 +321,33 @@ QRectF QgsModelComponentGraphicItem::boundingRect() const
 
   const double hUp = linksAbove == 0 ? 0 : fm.height() * 1.2 * ( ( mComponent->linksCollapsed( Qt::TopEdge ) ? 0 : linksAbove ) + 2 );
   const double hDown = linksBelow == 0 ? 0 : fm.height() * 1.2 * ( ( mComponent->linksCollapsed( Qt::BottomEdge ) ? 0 : linksBelow ) + 2 );
-  return QRectF( -( itemSize().width() ) / 2 - RECT_PEN_SIZE, -( itemSize().height() ) / 2 - hUp - RECT_PEN_SIZE, itemSize().width() + 2 * RECT_PEN_SIZE, itemSize().height() + hDown + hUp + 2 * RECT_PEN_SIZE );
+
+  double outlineSize = 0;
+  if ( outlineColor().isValid() )
+  {
+    outlineSize = RECT_OUTLINE_SIZE + 0.5; // 0.5 for antialiasing
+  }
+
+  if ( state() == Highlighted )
+  {
+    // we want the highlight effect to be independent on the view zoom
+    double scale = 1.0;
+    if ( scene() && !scene()->views().isEmpty() )
+    {
+      scale = QStyleOptionGraphicsItem::levelOfDetailFromTransform( scene()->views().constFirst()->transform() );
+      if ( scale <= 0 )
+        scale = 1;
+    }
+    const double highlightSize = HIGHLIGHT_SIZE / scale;
+    outlineSize = std::max( outlineSize, highlightSize + 0.5 / scale );
+  }
+
+  return QRectF(
+    -( itemSize().width() ) / 2 - RECT_PEN_SIZE - outlineSize,
+    -( itemSize().height() ) / 2 - hUp - RECT_PEN_SIZE - outlineSize,
+    itemSize().width() + 2 * RECT_PEN_SIZE + outlineSize * 2,
+    itemSize().height() + hDown + hUp + 2 * RECT_PEN_SIZE + outlineSize * 2
+  );
 }
 
 bool QgsModelComponentGraphicItem::contains( const QPointF &point ) const
@@ -335,12 +365,11 @@ bool QgsModelComponentGraphicItem::contains( const QPointF &point ) const
   return true;
 }
 
-void QgsModelComponentGraphicItem::paint( QPainter *painter, const QStyleOptionGraphicsItem *, QWidget * )
+void QgsModelComponentGraphicItem::paintBackground( QPainter *painter, const QStyleOptionGraphicsItem *option, QWidget *widget )
 {
   const QRectF rect = itemRect();
   QColor color;
   QColor stroke;
-  QColor foreColor;
   if ( mComponent->color().isValid() )
   {
     color = mComponent->color();
@@ -353,34 +382,95 @@ void QgsModelComponentGraphicItem::paint( QPainter *painter, const QStyleOptionG
         color = color.darker( 105 );
         break;
 
+      case Highlighted:
+        color = color.lighter( 105 );
+        break;
+
       case Normal:
         break;
     }
     stroke = color.darker( 110 );
-    foreColor = color.lightness() > 150 ? QColor( 0, 0, 0 ) : QColor( 255, 255, 255 );
   }
   else
   {
     color = fillColor( state() );
     stroke = strokeColor( state() );
-    foreColor = textColor( state() );
   }
+
+  paintOutline( painter, option, widget );
 
   QPen strokePen = QPen( stroke, 0 ); // 0 width "cosmetic" pen
   strokePen.setStyle( strokeStyle( state() ) );
   painter->setPen( strokePen );
   painter->setBrush( QBrush( color, Qt::SolidPattern ) );
   painter->drawRect( rect );
-  painter->setFont( font() );
+}
+
+void QgsModelComponentGraphicItem::paintOutline( QPainter *painter, const QStyleOptionGraphicsItem *, QWidget * )
+{
+  if ( state() == Highlighted )
+  {
+    paintHighlight( painter );
+  }
+
+  const QColor outline = outlineColor();
+  if ( outline.isValid() )
+  {
+    // outline may be sub-pixel sized, which looks ugly without antialiasing.
+    const bool wasAntiAliased = painter->testRenderHint( QPainter::RenderHint::Antialiasing );
+    painter->setRenderHint( QPainter::RenderHint::Antialiasing );
+    QPen strokePen = QPen( outline, RECT_OUTLINE_SIZE );
+    strokePen.setJoinStyle( Qt::MiterJoin );
+    strokePen.setStyle( strokeStyle( state() ) );
+    painter->setPen( strokePen );
+    painter->setBrush( Qt::NoBrush );
+    const QRectF rect = itemRect();
+    painter->drawRect( rect );
+    painter->setRenderHint( QPainter::RenderHint::Antialiasing, wasAntiAliased );
+  }
+}
+
+void QgsModelComponentGraphicItem::paint( QPainter *painter, const QStyleOptionGraphicsItem *option, QWidget *widget )
+{
+  paintBackground( painter, option, widget );
+
+  const QRectF rect = itemRect();
+  QColor foreColor;
+  if ( mComponent->color().isValid() )
+  {
+    QColor color = mComponent->color();
+    switch ( state() )
+    {
+      case Selected:
+        color = color.darker( 110 );
+        break;
+      case Hover:
+        color = color.darker( 105 );
+        break;
+      case Highlighted:
+        color = color.lighter( 105 );
+        break;
+
+      case Normal:
+        break;
+    }
+    foreColor = color.lightness() > 150 ? QColor( 0, 0, 0 ) : QColor( 255, 255, 255 );
+  }
+  else
+  {
+    foreColor = textColor( state() );
+  }
+  const QFont standardFont = font();
+  QFont highlightedFont = standardFont;
+  highlightedFont.setBold( true );
+
+  painter->setFont( standardFont );
   painter->setPen( QPen( foreColor ) );
 
   QString text;
 
   const QSizeF componentSize = itemSize();
 
-  const QFontMetricsF fm( font() );
-  double h = fm.ascent();
-  QPointF pt( -componentSize.width() / 2 + 25, componentSize.height() / 2.0 - h + 1 );
 
   if ( iconPicture().isNull() && iconPixmap().isNull() )
   {
@@ -397,44 +487,59 @@ void QgsModelComponentGraphicItem::paint( QPainter *painter, const QStyleOptionG
 
   painter->setPen( QPen( QApplication::palette().color( QPalette::Text ) ) );
 
+  const bool isHighlighted = state() == State::Highlighted;
+  const QFontMetricsF fm( font() );
+  const QFontMetricsF highlightMetrics( highlightedFont );
+  double y;
+  QPointF pt;
   if ( linkPointCount( Qt::TopEdge ) )
   {
-    h = -( fm.height() * 1.2 );
-    h = h - componentSize.height() / 2.0 + 5;
-    pt = QPointF( -componentSize.width() / 2 + 25, h );
+    y = linkPoint( Qt::TopEdge, -1, false ).y() + fm.capHeight() / 2.0;
+    pt = QPointF( -componentSize.width() / 2 + SOCKET_MARGIN, y );
     painter->drawText( pt, QObject::tr( "In" ) );
-    int i = 1;
     if ( !mComponent->linksCollapsed( Qt::TopEdge ) )
     {
       for ( int idx = 0; idx < linkPointCount( Qt::TopEdge ); ++idx )
       {
         text = linkPointText( Qt::TopEdge, idx );
-        h = -( fm.height() * 1.2 ) * ( i + 1 );
-        h = h - componentSize.height() / 2.0 + 5;
-        pt = QPointF( -componentSize.width() / 2 + 33, h );
+
+        const bool highlighted = isHighlighted && shouldHighlightLinkPoint( Qt::TopEdge, idx );
+        painter->setFont( highlighted ? highlightedFont : standardFont );
+
+        const double capHeight = isHighlighted ? highlightMetrics.capHeight() : fm.capHeight();
+        y = linkPoint( Qt::TopEdge, idx, false ).y() + capHeight / 2.0;
+        pt = QPointF( -componentSize.width() / 2 + SOCKET_MARGIN + 10, y );
         painter->drawText( pt, text );
-        i += 1;
       }
     }
   }
+  painter->setFont( standardFont );
   if ( linkPointCount( Qt::BottomEdge ) )
   {
-    h = fm.height() * 1.1;
-    h = h + componentSize.height() / 2.0;
-    pt = QPointF( -componentSize.width() / 2 + 25, h );
+    y = linkPoint( Qt::BottomEdge, -1, false ).y() + fm.capHeight() / 2.0;
+    const double w = fm.boundingRect( "Out" ).width(); // Only to know the width ot the text
+    pt = QPointF( componentSize.width() / 2 - SOCKET_MARGIN - w, y );
     painter->drawText( pt, QObject::tr( "Out" ) );
     if ( !mComponent->linksCollapsed( Qt::BottomEdge ) )
     {
       for ( int idx = 0; idx < linkPointCount( Qt::BottomEdge ); ++idx )
       {
         text = linkPointText( Qt::BottomEdge, idx );
-        h = fm.height() * 1.2 * ( idx + 2 );
-        h = h + componentSize.height() / 2.0;
-        pt = QPointF( -componentSize.width() / 2 + 33, h );
-        painter->drawText( pt, text );
+        const bool highlighted = isHighlighted && shouldHighlightLinkPoint( Qt::BottomEdge, idx );
+        painter->setFont( highlighted ? highlightedFont : standardFont );
+
+        const double capHeight = isHighlighted ? highlightMetrics.capHeight() : fm.capHeight();
+
+        y = linkPoint( Qt::BottomEdge, idx, false ).y() + capHeight / 2.0;
+        const double w = highlighted ? highlightMetrics.boundingRect( text ).width() : fm.boundingRect( text ).width();
+
+        const double x = componentSize.width() / 2.0 - w - SOCKET_MARGIN - 10;
+
+        painter->drawText( QPointF( x, y ), text );
       }
     }
   }
+  painter->setFont( standardFont );
 
   const QPixmap px = iconPixmap();
   if ( !px.isNull() )
@@ -465,13 +570,13 @@ QString QgsModelComponentGraphicItem::truncatedTextForItem( const QString &text 
 {
   const QFontMetricsF fm( mFont );
   double width = fm.boundingRect( text ).width();
-  if ( width < itemSize().width() - 25 - mButtonSize.width() )
+  if ( width < itemSize().width() - SOCKET_MARGIN - mButtonSize.width() )
     return text;
 
   QString t = text;
   t = t.left( t.length() - 3 ) + QChar( 0x2026 );
   width = fm.boundingRect( t ).width();
-  while ( width > itemSize().width() - 25 - mButtonSize.width() )
+  while ( width > itemSize().width() - SOCKET_MARGIN - mButtonSize.width() )
   {
     if ( t.length() < 5 )
       break;
@@ -591,6 +696,52 @@ void QgsModelComponentGraphicItem::fold( Qt::Edge edge, bool folded )
   update();
 }
 
+void QgsModelComponentGraphicItem::paintHighlight( QPainter *painter )
+{
+  // highlight effect should be constant in terms of pixels, ie it shouldn't scale with the view zoom
+  double scale = QStyleOptionGraphicsItem::levelOfDetailFromTransform( painter->transform() );
+  if ( scale <= 0.0 )
+    scale = 1;
+  const double highlightSize = HIGHLIGHT_SIZE / scale;
+
+  const QColor highlightColor = strokeColor( Highlighted );
+
+  painter->save();
+  painter->setRenderHint( QPainter::RenderHint::Antialiasing, true );
+  painter->setPen( Qt::NoPen );
+
+  // the highlight effect is an "outer glow". But to keep things cheap we
+  // just use a basic vector outer glow, by stacking a few rectangles of growing
+  // size on top of each other. This is just to draw attention to a component,
+  // we don't need anything fancy...
+  const QRectF actualRect = itemRect();
+  constexpr int STEPS = 5; // more steps = smoother. I think this actually looks nicer with a visible step, not completely smooth
+  constexpr double CORNER_RADIUS = 0.8;
+  for ( int i = STEPS; i >= 1; --i )
+  {
+    const double thisStepFraction = static_cast<double>( i ) / STEPS;
+    const double thisStepSize = highlightSize * thisStepFraction;
+    const QRectF thisStepRect = actualRect.adjusted( -thisStepSize, -thisStepSize, thisStepSize, thisStepSize );
+
+    const double thisStepCornerRadius = thisStepSize * CORNER_RADIUS;
+
+    QColor thisStepColor = highlightColor;
+    // nothing special about these numbers, they just look nicer then a straight linear opacity gradient!
+    const double thisStepOpacity = std::clamp( std::pow( 1.0 - thisStepFraction, 1.5 ) * 0.5, 0.0, 1.0 );
+    thisStepColor.setAlphaF( thisStepOpacity );
+    painter->setBrush( thisStepColor );
+
+    // draw this step's rect as a hollow glow (ie clip out the center bit)
+    QPainterPath path;
+    path.setFillRule( Qt::OddEvenFill );
+    path.addRoundedRect( thisStepRect, thisStepCornerRadius, thisStepCornerRadius );
+    path.addRect( actualRect );
+    painter->drawPath( path );
+  }
+
+  painter->restore();
+}
+
 QString QgsModelComponentGraphicItem::label() const
 {
   return mLabel;
@@ -602,9 +753,21 @@ void QgsModelComponentGraphicItem::setLabel( const QString &label )
   update();
 }
 
+void QgsModelComponentGraphicItem::setHighlighted( bool highlighted )
+{
+  if ( highlighted == mIsHighlighted )
+    return;
+
+  prepareGeometryChange();
+  mIsHighlighted = highlighted;
+  update();
+}
+
 QgsModelComponentGraphicItem::State QgsModelComponentGraphicItem::state() const
 {
-  if ( isSelected() )
+  if ( mIsHighlighted )
+    return Highlighted;
+  else if ( isSelected() )
     return Selected;
   else if ( mIsHovering )
     return Hover;
@@ -622,27 +785,53 @@ QString QgsModelComponentGraphicItem::linkPointText( Qt::Edge, int ) const
   return QString();
 }
 
+bool QgsModelComponentGraphicItem::shouldHighlightLinkPoint( Qt::Edge, int ) const
+{
+  return false;
+}
+
 QPointF QgsModelComponentGraphicItem::linkPoint( Qt::Edge edge, int index, bool incoming ) const
 {
+  constexpr double OFFSET_FROM_EDGE = 6.4;
+  constexpr double FONT_HEIGHT_SCALE = 1.2;
+
   switch ( edge )
   {
     case Qt::BottomEdge:
     {
       if ( linkPointCount( Qt::BottomEdge ) )
       {
-        double offsetX = 25;
-        if ( mComponent->linksCollapsed( Qt::BottomEdge ) )
-        {
-          offsetX = 17;
-        }
         const int pointIndex = !mComponent->linksCollapsed( Qt::BottomEdge ) ? index : -1;
-        const QString text = truncatedTextForItem( linkPointText( Qt::BottomEdge, index ) );
         const QFontMetricsF fm( mFont );
-        const double w = fm.boundingRect( text ).width();
-        const double h = fm.height() * 1.2 * ( pointIndex + 1 ) + fm.height() / 2.0;
-        const double y = h + itemSize().height() / 2.0 + 6.4;
-        const double x = !mComponent->linksCollapsed( Qt::BottomEdge ) ? ( -itemSize().width() / 2 + 33 + w + 10 ) : 10.4;
-        return QPointF( incoming ? -itemSize().width() / 2 + offsetX : x, y );
+        const double hbase = itemSize().height() / 2.0 + fm.height() / 2.0 + OFFSET_FROM_EDGE;
+        const double y = hbase + fm.height() * FONT_HEIGHT_SCALE * ( pointIndex + 1 );
+        double x;
+        if ( !mComponent->linksCollapsed( Qt::BottomEdge ) )
+        {
+          if ( !incoming )
+          {
+            x = itemSize().width() / 2 - SOCKET_MARGIN;
+          }
+          else
+          {
+            const QString text = truncatedTextForItem( linkPointText( Qt::BottomEdge, index ) );
+            const double w = fm.boundingRect( text ).width();
+            x = itemSize().width() / 2 - SOCKET_MARGIN - w - 14;
+          }
+        }
+        else // mComponent->linksCollapsed( Qt::BottomEdge )
+        {
+          if ( !incoming )
+          {
+            x = itemSize().width() / 2 - 17;
+          }
+          else
+          {
+            x = -14;
+          }
+        }
+
+        return QPointF( x, y );
       }
       break;
     }
@@ -651,19 +840,25 @@ QPointF QgsModelComponentGraphicItem::linkPoint( Qt::Edge edge, int index, bool 
     {
       if ( linkPointCount( Qt::TopEdge ) )
       {
-        double offsetX = 25;
+        double offsetX = SOCKET_MARGIN;
         int paramIndex = index;
         if ( mComponent->linksCollapsed( Qt::TopEdge ) )
         {
           paramIndex = -1;
           offsetX = 17;
         }
+
         const QFontMetricsF fm( mFont );
-        const QString text = truncatedTextForItem( linkPointText( Qt::TopEdge, index ) );
-        const double w = fm.boundingRect( text ).width();
-        double h = -( fm.height() * 1.2 ) * ( paramIndex + 2 ) - fm.height() / 2.0 + 8;
-        h = h - itemSize().height() / 2.0;
-        return QPointF( incoming ? -itemSize().width() / 2 + offsetX : ( !mComponent->linksCollapsed( Qt::TopEdge ) ? ( -itemSize().width() / 2 + 33 + w + 5 ) : 10 ), h );
+        double hbase = -itemSize().height() / 2.0 - fm.height() / 2.0 - OFFSET_FROM_EDGE;
+        if ( paramIndex != -1 )
+        {
+          // start from the most top link point
+          const int nbLinkPoint = linkPointCount( Qt::TopEdge );
+          hbase = hbase - ( fm.height() * FONT_HEIGHT_SCALE * ( nbLinkPoint + 1 ) );
+        }
+        const double y = hbase + ( fm.height() * FONT_HEIGHT_SCALE ) * ( paramIndex + 1 );
+        const double x = -itemSize().width() / 2 + offsetX;
+        return QPointF( x, y );
       }
       break;
     }
@@ -761,6 +956,54 @@ QgsModelDesignerSocketGraphicItem *QgsModelComponentGraphicItem::outSocketAt( in
   return mOutSockets.at( index );
 }
 
+QList<QgsModelArrowItem *> QgsModelComponentGraphicItem::incomingArrows()
+{
+  const QList<QGraphicsItem *> allItems = scene()->items();
+  QList<QgsModelArrowItem *> arrows;
+  for ( QGraphicsItem *item : allItems )
+  {
+    if ( auto arrowItem = dynamic_cast< QgsModelArrowItem * >( item ) )
+    {
+      if ( arrowItem->endItem() == this )
+      {
+        arrows << arrowItem;
+      }
+    }
+  }
+  return arrows;
+}
+
+QList<QgsModelArrowItem *> QgsModelComponentGraphicItem::outgoingArrows()
+{
+  const QList<QGraphicsItem *> allItems = scene()->items();
+  QList<QgsModelArrowItem *> arrows;
+  for ( QGraphicsItem *item : allItems )
+  {
+    if ( auto arrowItem = dynamic_cast< QgsModelArrowItem * >( item ) )
+    {
+      if ( arrowItem->startItem() == this )
+      {
+        arrows << arrowItem;
+      }
+    }
+  }
+  return arrows;
+}
+
+void QgsModelComponentGraphicItem::registerWidgetContextGenerator( QgsProcessingWidgetContextGenerator *generator )
+{
+  mWidgetContextGenerator = generator;
+}
+
+QgsProcessingParameterWidgetContext QgsModelComponentGraphicItem::createWidgetContext()
+{
+  if ( mWidgetContextGenerator )
+  {
+    return mWidgetContextGenerator->createWidgetContext();
+  }
+  return QgsProcessingParameterWidgetContext();
+}
+
 QgsModelParameterGraphicItem::QgsModelParameterGraphicItem( QgsProcessingModelParameter *parameter, QgsProcessingModelAlgorithm *model, QGraphicsItem *parent )
   : QgsModelComponentGraphicItem( parameter, model, parent )
 {
@@ -799,7 +1042,9 @@ QColor QgsModelParameterGraphicItem::fillColor( QgsModelComponentGraphicItem::St
     case Hover:
       c = c.darker( 105 );
       break;
-
+    case Highlighted:
+      c = c.lighter( 105 );
+      break;
     case Normal:
       break;
   }
@@ -814,6 +1059,7 @@ QColor QgsModelParameterGraphicItem::strokeColor( QgsModelComponentGraphicItem::
       return QColor( 116, 113, 68 );
     case Hover:
     case Normal:
+    case Highlighted:
       return QColor( 234, 226, 118 );
   }
   return QColor();
@@ -871,6 +1117,11 @@ QString QgsModelParameterGraphicItem::linkPointText( Qt::Edge, int index ) const
   return QString();
 }
 
+bool QgsModelParameterGraphicItem::shouldHighlightLinkPoint( Qt::Edge edge, int index ) const
+{
+  return edge == Qt::BottomEdge && index == 0;
+}
+
 QColor QgsModelParameterGraphicItem::linkColor( Qt::Edge /* unused in this implementation because parameters only have a bottom edge */, int index ) const
 {
   if ( index < 0 )
@@ -887,6 +1138,51 @@ QColor QgsModelParameterGraphicItem::linkColor( Qt::Edge /* unused in this imple
   }
 
   return FALLBACK_COLOR;
+}
+
+QString QgsModelParameterGraphicItem::applyEdit(
+  std::unique_ptr< QgsProcessingParameterDefinition > newParameter, const QString &oldDescription, const QString &oldName, const QString &comment, const QColor &commentColor
+)
+{
+  QgsProcessingModelParameter *paramComponent = dynamic_cast< QgsProcessingModelParameter * >( component() );
+  if ( !paramComponent )
+    return QString();
+
+  const QString undoCommandId = u"param:%1"_s.arg( paramComponent->parameterName() );
+  emit aboutToChange( tr( "Edit %1" ).arg( newParameter->description() ), undoCommandId );
+
+  model()->removeModelParameter( paramComponent->parameterName() );
+
+  if ( newParameter->description() != oldDescription || newParameter->name() != oldName )
+  {
+    // only update name if user has changed the description -- we don't force this, as it may cause
+    // unwanted name updates which could potentially break the model's API
+    QString name = newParameter->name();
+    const QString baseName = name;
+    int i = 2;
+    while ( model()->parameterDefinition( name ) )
+    {
+      name = u"%1%2"_s.arg( baseName ).arg( i );
+      i++;
+    }
+
+    newParameter->setName( name );
+    model()->changeParameterName( oldName, newParameter->name() );
+  }
+
+  paramComponent->setParameterName( newParameter->name() );
+  paramComponent->setDescription( newParameter->name() );
+  paramComponent->comment()->setDescription( comment );
+  paramComponent->comment()->setColor( commentColor );
+
+  const QString description = newParameter->description();
+  const QString name = newParameter->name();
+  model()->addModelParameter( newParameter.release(), *paramComponent );
+  setLabel( description );
+  emit requestModelRepaint();
+  emit changed();
+
+  return name;
 }
 
 void QgsModelParameterGraphicItem::updateStoredComponentPosition( const QPointF &pos, const QSizeF &size )
@@ -916,6 +1212,16 @@ bool QgsModelParameterGraphicItem::canDeleteComponent()
     }
   }
   return false;
+}
+
+void QgsModelParameterGraphicItem::editComponent()
+{
+  edit( false );
+}
+
+void QgsModelParameterGraphicItem::editComment()
+{
+  edit( true );
 }
 
 void QgsModelParameterGraphicItem::deleteComponent()
@@ -950,6 +1256,52 @@ void QgsModelParameterGraphicItem::deleteComponent()
       model()->removeModelParameter( param->parameterName() );
       emit changed();
       emit requestModelRepaint();
+    }
+  }
+}
+
+void QgsModelParameterGraphicItem::edit( bool editComment )
+{
+  const QgsProcessingModelParameter *paramComponent = dynamic_cast< const QgsProcessingModelParameter * >( component() );
+  if ( !paramComponent )
+    return;
+
+  const QgsProcessingParameterDefinition *existingParam = model()->parameterDefinition( paramComponent->parameterName() );
+  if ( !existingParam )
+    return;
+
+  const QString oldName = existingParam->name();
+  const QString oldDescription = existingParam->description();
+
+  const QString comment = paramComponent->comment()->description();
+  const QColor commentColor = paramComponent->comment()->color();
+
+  QgsProcessingParameterWidgetContext widgetContext = createWidgetContext();
+  QgsProcessingContext *context = widgetContext.processingContextGenerator()->processingContext();
+
+  QgsProcessingParameterDefinitionDialog dlg( existingParam->type(), *context, widgetContext, existingParam, model(), this->scene()->views().at( 0 ) );
+
+  dlg.setComments( comment );
+  dlg.setCommentColor( commentColor );
+  if ( widgetContext.processingContextGenerator() )
+  {
+    dlg.registerProcessingContextGenerator( widgetContext.processingContextGenerator() );
+  }
+
+  if ( editComment )
+  {
+    dlg.switchToCommentTab();
+  }
+
+  if ( dlg.exec() )
+  {
+    std::unique_ptr< QgsProcessingParameterDefinition > newParam( dlg.createParameter( existingParam->name() ) );
+    if ( newParam )
+    {
+      const QString safeName = QgsProcessingModelAlgorithm::safeName( newParam->description() ).toLower();
+      newParam->setName( safeName );
+
+      applyEdit( std::move( newParam ), oldDescription, oldName, dlg.comments(), dlg.commentColor() );
     }
   }
 }
@@ -1000,7 +1352,7 @@ void QgsModelChildAlgorithmGraphicItem::contextMenuEvent( QGraphicsSceneContextM
   QAction *editAction = popupmenu->addAction( QObject::tr( "Edit…" ) );
   connect( editAction, &QAction::triggered, this, &QgsModelChildAlgorithmGraphicItem::editComponent );
   QAction *editCommentAction = popupmenu->addAction( component()->comment()->description().isEmpty() ? QObject::tr( "Add Comment…" ) : QObject::tr( "Edit Comment…" ) );
-  connect( editCommentAction, &QAction::triggered, this, &QgsModelParameterGraphicItem::editComment );
+  connect( editCommentAction, &QAction::triggered, this, &QgsModelChildAlgorithmGraphicItem::editComment );
   popupmenu->addSeparator();
 
   if ( const QgsProcessingModelChildAlgorithm *child = dynamic_cast<const QgsProcessingModelChildAlgorithm *>( component() ) )
@@ -1075,6 +1427,9 @@ QColor QgsModelChildAlgorithmGraphicItem::fillColor( QgsModelComponentGraphicIte
     case Hover:
       c = c.darker( 105 );
       break;
+    case Highlighted:
+      c = c.darker( 105 );
+      break;
 
     case Normal:
       break;
@@ -1090,6 +1445,7 @@ QColor QgsModelChildAlgorithmGraphicItem::strokeColor( QgsModelComponentGraphicI
       return mIsValid ? QColor( 50, 50, 50 ) : QColor( 80, 0, 0 );
     case Hover:
     case Normal:
+    case Highlighted:
       return mIsValid ? Qt::gray : QColor( 134, 0, 0 );
   }
   return QColor();
@@ -1098,6 +1454,29 @@ QColor QgsModelChildAlgorithmGraphicItem::strokeColor( QgsModelComponentGraphicI
 QColor QgsModelChildAlgorithmGraphicItem::textColor( QgsModelComponentGraphicItem::State ) const
 {
   return mIsValid ? ( qgis::down_cast<const QgsProcessingModelChildAlgorithm *>( component() )->isActive() ? Qt::black : Qt::gray ) : QColor( 255, 255, 255 );
+}
+
+QColor QgsModelChildAlgorithmGraphicItem::outlineColor() const
+{
+  if ( mOutdated )
+  {
+    return QColor( 150, 150, 0 );
+  }
+
+  switch ( mResults.executionStatus() )
+  {
+    case Qgis::ProcessingModelChildAlgorithmExecutionStatus::NotExecuted:
+      if ( mStarted )
+      {
+        return QColor( 150, 150, 150 );
+      }
+      return QColor();
+    case Qgis::ProcessingModelChildAlgorithmExecutionStatus::Success:
+      return QColor( 55, 160, 55 );
+    case Qgis::ProcessingModelChildAlgorithmExecutionStatus::Failed:
+      return QColor( 208, 0, 0 );
+  }
+  BUILTIN_UNREACHABLE
 }
 
 QPixmap QgsModelChildAlgorithmGraphicItem::iconPixmap() const
@@ -1241,7 +1620,9 @@ QString QgsModelChildAlgorithmGraphicItem::linkPointText( Qt::Edge edge, int ind
               break;
 
             case Qgis::ProcessingModelChildParameterSource::ExpressionText:
+              Q_NOWARN_DEPRECATED_PUSH
               parameterValueAsString = u": %1"_s.arg( firstParameterSource.expressionText() );
+              Q_NOWARN_DEPRECATED_POP
               break;
 
             case Qgis::ProcessingModelChildParameterSource::ModelOutput:
@@ -1273,6 +1654,21 @@ QString QgsModelChildAlgorithmGraphicItem::linkPointText( Qt::Edge edge, int ind
   return QString();
 }
 
+bool QgsModelChildAlgorithmGraphicItem::shouldHighlightLinkPoint( Qt::Edge edge, int index ) const
+{
+  if ( mHighlightedOutputName.isEmpty() || edge != Qt::Edge::BottomEdge )
+    return false;
+
+  const QgsProcessingModelChildAlgorithm *child = dynamic_cast<const QgsProcessingModelChildAlgorithm *>( component() );
+  if ( !child || !child->algorithm() || index >= child->algorithm()->outputDefinitions().length() )
+  {
+    return false;
+  }
+
+  const QgsProcessingOutputDefinition *output = child->algorithm()->outputDefinitions().at( index );
+  return output->name() == mHighlightedOutputName;
+}
+
 void QgsModelChildAlgorithmGraphicItem::updateStoredComponentPosition( const QPointF &pos, const QSizeF &size )
 {
   if ( QgsProcessingModelChildAlgorithm *child = dynamic_cast<QgsProcessingModelChildAlgorithm *>( component() ) )
@@ -1296,9 +1692,235 @@ void QgsModelChildAlgorithmGraphicItem::setResults( const QgsProcessingModelChil
   if ( mResults == results )
     return;
 
+  mOutdated = false;
+  const QList< QgsModelArrowItem * > arrows = outgoingArrows();
+  if ( results.executionStatus() == Qgis::ProcessingModelChildAlgorithmExecutionStatus::NotExecuted )
+  {
+    for ( QgsModelArrowItem *arrow : arrows )
+    {
+      arrow->setShowBadge( false );
+    }
+  }
+  else
+  {
+    if ( const QgsProcessingModelChildAlgorithm *child = dynamic_cast<const QgsProcessingModelChildAlgorithm *>( component() ) )
+    {
+      if ( const QgsProcessingAlgorithm *algorithm = child->algorithm() )
+      {
+        const QVariantMap outputs = results.outputs();
+        for ( auto it = outputs.constBegin(); it != outputs.constEnd(); ++it )
+        {
+          // don't show badges for output layers, these will just be the internal layer identifiers and we have logic elsewhere
+          // to show actually useful information in the badges (feature counts)
+          if ( const QgsProcessingOutputDefinition *outputDefinition = algorithm->outputDefinition( it.key() ); outputDefinition && outputDefinition->isMapLayer() )
+            continue;
+
+          const int index = indexForOutput( it.key() );
+          if ( index >= 0 )
+          {
+            for ( QgsModelArrowItem *arrow : arrows )
+            {
+              if ( arrow->startIndex() == index && arrow->startEdge() == Qt::BottomEdge )
+              {
+                arrow->setShowBadge( true );
+                arrow->badgeItem()->setValue( it.value() );
+              }
+            }
+          }
+        }
+      }
+    }
+  }
+
   mResults = results;
+  mStarted = false;
   update();
   emit updateArrowPaths();
+}
+
+void QgsModelChildAlgorithmGraphicItem::setSourceFeatureCount( const QString &parameterName, long long featureCount )
+{
+  const int index = indexForInput( parameterName );
+  if ( index < 0 )
+    return;
+
+  const QList< QgsModelArrowItem * > arrows = incomingArrows();
+  for ( QgsModelArrowItem *arrow : arrows )
+  {
+    if ( arrow->endIndex() == index && arrow->endEdge() == Qt::TopEdge )
+    {
+      arrow->setShowBadge( true );
+      arrow->badgeItem()->setValue( featureCount );
+    }
+  }
+}
+
+void QgsModelChildAlgorithmGraphicItem::setSinkFeatureCount( const QString &outputName, long long featureCount )
+{
+  const int index = indexForOutput( outputName );
+  if ( index < 0 )
+    return;
+
+  const QList< QgsModelArrowItem * > arrows = outgoingArrows();
+  for ( QgsModelArrowItem *arrow : arrows )
+  {
+    if ( arrow->startIndex() == index && arrow->startEdge() == Qt::BottomEdge )
+    {
+      arrow->setShowBadge( true );
+      arrow->badgeItem()->setValue( featureCount );
+    }
+  }
+}
+
+void QgsModelChildAlgorithmGraphicItem::setProgress( double progress )
+{
+  if ( mProgress == progress )
+    return;
+
+  mProgress = progress;
+  update();
+}
+
+void QgsModelChildAlgorithmGraphicItem::setStarted()
+{
+  mStarted = true;
+  update();
+}
+
+void QgsModelChildAlgorithmGraphicItem::setOutdated()
+{
+  mOutdated = true;
+  update();
+}
+
+int QgsModelChildAlgorithmGraphicItem::indexForInput( const QString &parameterName ) const
+{
+  if ( const QgsProcessingModelChildAlgorithm *child = dynamic_cast<const QgsProcessingModelChildAlgorithm *>( component() ) )
+  {
+    if ( const QgsProcessingAlgorithm *algorithm = child->algorithm() )
+    {
+      return QgsProcessingUtils::parameterDefinitionIndex( algorithm, parameterName );
+    }
+  }
+  return -1;
+}
+
+int QgsModelChildAlgorithmGraphicItem::indexForOutput( const QString &output ) const
+{
+  if ( const QgsProcessingModelChildAlgorithm *child = dynamic_cast<const QgsProcessingModelChildAlgorithm *>( component() ) )
+  {
+    if ( const QgsProcessingAlgorithm *algorithm = child->algorithm() )
+    {
+      return QgsProcessingUtils::outputDefinitionIndex( algorithm, output );
+    }
+  }
+  return -1;
+}
+
+void QgsModelChildAlgorithmGraphicItem::editComponent()
+{
+  edit( false );
+}
+
+void QgsModelChildAlgorithmGraphicItem::editComment()
+{
+  edit( true );
+}
+
+void QgsModelChildAlgorithmGraphicItem::applyEdit( const QgsProcessingModelChildAlgorithm &algorithm )
+{
+  const QgsProcessingModelChildAlgorithm *child = dynamic_cast< const QgsProcessingModelChildAlgorithm * >( component() );
+  if ( !child )
+    return;
+
+  QgsProcessingModelChildAlgorithm newAlgorithm = algorithm;
+  newAlgorithm.setChildId( child->childId() );
+  newAlgorithm.copyNonDefinitionPropertiesFromModel( model() );
+  if ( newAlgorithm.toVariant() == child->toVariant() )
+  {
+    // nothing changed, treat as cancel was pressed
+    return;
+  }
+
+  const QString undoCommandId = u"alg:%1"_s.arg( child->childId() );
+  emit aboutToChange( tr( "Edit %1" ).arg( newAlgorithm.description() ), undoCommandId );
+  model()->setChildAlgorithm( newAlgorithm );
+  emit requestModelRepaint();
+  emit changed();
+}
+
+void QgsModelChildAlgorithmGraphicItem::setHighlightedOutput( const QString &outputName )
+{
+  if ( mHighlightedOutputName == outputName )
+    return;
+
+  mHighlightedOutputName = outputName;
+  update();
+}
+
+void QgsModelChildAlgorithmGraphicItem::paintBackground( QPainter *painter, const QStyleOptionGraphicsItem *option, QWidget *widget )
+{
+  if ( mProgress < 0 )
+  {
+    QgsModelComponentGraphicItem::paintBackground( painter, option, widget );
+    return;
+  }
+
+  paintOutline( painter, option, widget );
+
+  const QRectF rect = itemRect();
+  QColor color;
+  QColor stroke;
+  if ( component()->color().isValid() )
+  {
+    color = component()->color();
+    switch ( state() )
+    {
+      case Selected:
+        color = color.darker( 110 );
+        break;
+      case Hover:
+        color = color.darker( 105 );
+        break;
+      case Highlighted:
+        color = color.lighter( 105 );
+        break;
+      case Normal:
+        break;
+    }
+    stroke = color.darker( 110 );
+  }
+  else
+  {
+    color = fillColor( state() );
+    stroke = strokeColor( state() );
+  }
+
+  QPen strokePen = QPen( stroke, 0 );
+  strokePen.setStyle( strokeStyle( state() ) );
+  painter->setPen( strokePen );
+
+  const QColor colorLeft = color.darker( 120 );
+  QColor colorRight = color;
+
+  constexpr double fadeSize = 5;
+  const double fadeSizeProportionRect = fadeSize / rect.width();
+
+  if ( mProgress < 98 )
+  {
+    QLinearGradient gradient( rect.topLeft(), rect.topRight() );
+    gradient.setColorAt( 0.0, colorLeft );
+    gradient.setColorAt( std::max( 0.0, mProgress / 100 - fadeSizeProportionRect / 2 ), colorLeft );
+    gradient.setColorAt( std::min( 1.0, mProgress / 100 + fadeSizeProportionRect / 2 ), colorRight );
+    gradient.setColorAt( 1.0, colorRight );
+
+    painter->setBrush( QBrush( gradient ) );
+  }
+  else
+  {
+    painter->setBrush( QBrush( colorLeft ) );
+  }
+  painter->drawRect( rect );
 }
 
 void QgsModelChildAlgorithmGraphicItem::deleteComponent()
@@ -1356,6 +1978,38 @@ void QgsModelChildAlgorithmGraphicItem::activateAlgorithm()
   }
 }
 
+void QgsModelChildAlgorithmGraphicItem::edit( bool editComment )
+{
+  const QgsProcessingModelChildAlgorithm *child = dynamic_cast< const QgsProcessingModelChildAlgorithm * >( component() );
+  if ( !child )
+    return;
+
+  QgsProcessingParameterWidgetContext widgetContext = createWidgetContext();
+  widgetContext.setModelChildAlgorithmId( child->childId() );
+  QgsProcessingContext *context = widgetContext.processingContextGenerator()->processingContext();
+
+  const QgsProcessingAlgorithm *algorithm = child->algorithm();
+  QgsProcessingModelerParametersDialog dlg( algorithm, model(), *context, child->childId(), child->configuration(), this->scene()->views().at( 0 ) );
+  dlg.setModal( true );
+  dlg.setComments( child->comment()->description() );
+  dlg.setCommentColor( child->comment()->color() );
+  dlg.setWidgetContext( widgetContext );
+  if ( editComment )
+  {
+    dlg.switchToCommentTab();
+  }
+
+  if ( dlg.exec() )
+  {
+    std::unique_ptr< QgsProcessingModelChildAlgorithm > alg = dlg.createAlgorithm();
+    if ( alg )
+    {
+      applyEdit( *alg );
+      emit rebuildConfigurationDockWidget();
+    }
+  }
+}
+
 
 QgsModelOutputGraphicItem::QgsModelOutputGraphicItem( QgsProcessingModelOutput *output, QgsProcessingModelAlgorithm *model, QGraphicsItem *parent )
   : QgsModelComponentGraphicItem( output, model, parent )
@@ -1378,6 +2032,9 @@ QColor QgsModelOutputGraphicItem::fillColor( QgsModelComponentGraphicItem::State
     case Hover:
       c = c.darker( 105 );
       break;
+    case Highlighted:
+      c = c.lighter( 105 );
+      break;
 
     case Normal:
       break;
@@ -1393,6 +2050,7 @@ QColor QgsModelOutputGraphicItem::strokeColor( QgsModelComponentGraphicItem::Sta
       return QColor( 42, 65, 42 );
     case Hover:
     case Normal:
+    case Highlighted:
       return QColor( 90, 140, 90 );
   }
   return QColor();
@@ -1426,6 +2084,49 @@ bool QgsModelOutputGraphicItem::canDeleteComponent()
   return false;
 }
 
+void QgsModelOutputGraphicItem::editComponent()
+{
+  edit( false );
+}
+
+void QgsModelOutputGraphicItem::editComment()
+{
+  edit( true );
+}
+
+void QgsModelOutputGraphicItem::applyEdit( const QString &name, const QString &description, const QVariant &defaultValue, bool mandatory, const QString &comment, const QColor &commentColor )
+{
+  const QgsProcessingModelOutput *outputComponent = dynamic_cast< const QgsProcessingModelOutput * >( component() );
+  if ( !outputComponent )
+    return;
+
+  QgsProcessingModelChildAlgorithm childAlg = model()->childAlgorithm( outputComponent->childId() );
+  QMap< QString, QgsProcessingModelOutput > modelOutputs = childAlg.modelOutputs();
+
+  if ( !modelOutputs.contains( outputComponent->name() ) )
+    return;
+
+  QgsProcessingModelOutput modelOutput = modelOutputs.take( outputComponent->name() );
+
+  modelOutput.setName( name );
+  modelOutput.setDescription( description );
+  modelOutput.setDefaultValue( defaultValue );
+  modelOutput.setMandatory( mandatory );
+  modelOutput.comment()->setDescription( comment );
+  modelOutput.comment()->setColor( commentColor );
+  modelOutputs.insert( modelOutput.name(), modelOutput );
+
+  childAlg.setModelOutputs( modelOutputs );
+  model()->setChildAlgorithm( childAlg );
+
+  const QString undoCommandId = u"output:%1"_s.arg( name );
+  emit aboutToChange( tr( "Edit %1" ).arg( modelOutput.description() ), undoCommandId );
+
+  model()->updateDestinationParameters();
+  emit requestModelRepaint();
+  emit changed();
+}
+
 void QgsModelOutputGraphicItem::deleteComponent()
 {
   if ( const QgsProcessingModelOutput *output = dynamic_cast<const QgsProcessingModelOutput *>( component() ) )
@@ -1435,6 +2136,47 @@ void QgsModelOutputGraphicItem::deleteComponent()
     model()->updateDestinationParameters();
     emit changed();
     emit requestModelRepaint();
+  }
+}
+
+void QgsModelOutputGraphicItem::edit( bool editComment )
+{
+  const QgsProcessingModelOutput *outputComponent = dynamic_cast< const QgsProcessingModelOutput * >( component() );
+  if ( !outputComponent )
+    return;
+
+  const QgsProcessingParameterDefinition *existingParam = model()->modelParameterFromChildIdAndOutputName( outputComponent->childId(), outputComponent->name() );
+  if ( !existingParam )
+    return;
+
+  const QString comment = outputComponent->comment()->description();
+  const QColor commentColor = outputComponent->comment()->color();
+
+  QgsProcessingParameterWidgetContext widgetContext = createWidgetContext();
+  widgetContext.setModelChildAlgorithmId( outputComponent->childId() );
+  QgsProcessingContext *context = widgetContext.processingContextGenerator()->processingContext();
+
+  QgsProcessingParameterDefinitionDialog dlg( existingParam->type(), *context, widgetContext, existingParam, model(), scene()->views().at( 0 ) );
+
+  dlg.setComments( comment );
+  dlg.setCommentColor( commentColor );
+  if ( widgetContext.processingContextGenerator() )
+  {
+    dlg.registerProcessingContextGenerator( widgetContext.processingContextGenerator() );
+  }
+
+  if ( editComment )
+  {
+    dlg.switchToCommentTab();
+  }
+
+  if ( dlg.exec() )
+  {
+    std::unique_ptr< QgsProcessingParameterDefinition > newParam( dlg.createParameter( existingParam->name() ) );
+    if ( newParam )
+    {
+      applyEdit( newParam->description(), newParam->description(), newParam->defaultValue(), !newParam->flags().testFlag( Qgis::ProcessingParameterFlag::Optional ), dlg.comments(), dlg.commentColor() );
+    }
   }
 }
 
@@ -1478,6 +2220,9 @@ QColor QgsModelGroupBoxGraphicItem::fillColor( QgsModelComponentGraphicItem::Sta
     case Hover:
       c = c.darker( 105 );
       break;
+    case Highlighted:
+      c = c.lighter( 105 );
+      break;
 
     case Normal:
       break;
@@ -1493,6 +2238,7 @@ QColor QgsModelGroupBoxGraphicItem::strokeColor( QgsModelComponentGraphicItem::S
       return QColor( 50, 50, 50 );
     case Hover:
     case Normal:
+    case Highlighted:
       return QColor( 150, 150, 150 );
   }
   return QColor();
@@ -1532,11 +2278,79 @@ bool QgsModelGroupBoxGraphicItem::canDeleteComponent()
   return false;
 }
 
+void QgsModelGroupBoxGraphicItem::moveComponentBy( qreal dx, qreal dy, const QList<QGraphicsItem *> &selectedItems )
+{
+  auto groupBox = dynamic_cast<QgsProcessingModelGroupBox *>( component() );
+  if ( !groupBox )
+  {
+    QgsModelComponentGraphicItem::moveComponentBy( dx, dy, selectedItems );
+    return;
+  }
+
+  // move contents along with box
+  auto view = qobject_cast< QgsModelGraphicsView * >( this->scene()->views().at( 0 ) );
+  if ( !view )
+    return;
+
+  const QList<QgsModelComponentGraphicItem *> children = view->groupBoxChildren( this );
+  for ( QgsModelComponentGraphicItem *child : children )
+  {
+    // only move items which were actually inside the group at the start of the move, so we don't accidentally "collect"
+    // new items as the group is temporarily moved over other ones
+    // (the "selectedItems.empty()" check is triggered when the move is performed via a keyevent)
+    if ( selectedItems.empty() || selectedItems.contains( child ) )
+    {
+      child->moveComponentBy( dx, dy, selectedItems );
+    }
+  }
+  QgsModelComponentGraphicItem::moveComponentBy( dx, dy, selectedItems );
+}
+
+void QgsModelGroupBoxGraphicItem::previewItemMove( qreal dx, qreal dy, const QList<QGraphicsItem *> &selectedItems )
+{
+  auto groupBox = dynamic_cast<QgsProcessingModelGroupBox *>( component() );
+  if ( !groupBox )
+  {
+    QgsModelComponentGraphicItem::previewItemMove( dx, dy, selectedItems );
+    return;
+  }
+
+  // move contents along with box
+  auto view = qobject_cast< QgsModelGraphicsView * >( this->scene()->views().at( 0 ) );
+  if ( !view )
+    return;
+
+  const QList<QgsModelComponentGraphicItem *> children = view->groupBoxChildren( this );
+  for ( QgsModelComponentGraphicItem *child : children )
+  {
+    // only move items which were actually inside the group at the start of the move, so we don't accidentally "collect"
+    // new items as the group is temporarily moved over other ones
+    if ( selectedItems.contains( child ) )
+    {
+      child->previewItemMove( dx, dy, selectedItems );
+    }
+  }
+  QgsModelComponentGraphicItem::previewItemMove( dx, dy, selectedItems );
+}
+
 void QgsModelGroupBoxGraphicItem::applyEdit( const QgsProcessingModelGroupBox &groupBox )
 {
-  const QString commandId = u"groupbox:%1"_s.arg( groupBox.uuid() );
+  QgsProcessingModelGroupBox newGroupBox = groupBox;
+  const QList<QgsProcessingModelGroupBox> existingGroupBoxes = model()->groupBoxes();
+  for ( const QgsProcessingModelGroupBox &existingGroupBox : existingGroupBoxes )
+  {
+    if ( existingGroupBox.uuid() == newGroupBox.uuid() )
+    {
+      // copy position and size from existing group box
+      newGroupBox.setPosition( existingGroupBox.position() );
+      newGroupBox.setSize( existingGroupBox.size() );
+    }
+  }
+
+  const QString commandId = u"groupbox:%1"_s.arg( newGroupBox.uuid() );
   emit aboutToChange( tr( "Edit Group Box" ), commandId );
-  model()->addGroupBox( groupBox );
+
+  model()->addGroupBox( newGroupBox );
   emit changed();
   emit requestModelRepaint();
 }
@@ -1604,6 +2418,9 @@ QColor QgsModelCommentGraphicItem::fillColor( QgsModelComponentGraphicItem::Stat
     case Hover:
       c = c.darker( 105 );
       break;
+    case Highlighted:
+      c = c.lighter( 105 );
+      break;
 
     case Normal:
       break;
@@ -1619,6 +2436,7 @@ QColor QgsModelCommentGraphicItem::strokeColor( QgsModelComponentGraphicItem::St
       return QColor( 50, 50, 50 );
     case Hover:
     case Normal:
+    case Highlighted:
       return QColor( 150, 150, 150 );
   }
   return QColor();

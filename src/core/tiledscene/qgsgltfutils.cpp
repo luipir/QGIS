@@ -216,9 +216,9 @@ std::unique_ptr<QMatrix4x4> QgsGltfUtils::parseNodeTransform( const tinygltf::No
   else if ( node.translation.size() || node.rotation.size() || node.scale.size() )
   {
     matrix = std::make_unique<QMatrix4x4>();
-    if ( node.scale.size() )
+    if ( node.translation.size() )
     {
-      matrix->scale( static_cast< float >( node.scale[0] ), static_cast< float >( node.scale[1] ), static_cast< float >( node.scale[2] ) );
+      matrix->translate( static_cast< float >( node.translation[0] ), static_cast< float >( node.translation[1] ), static_cast< float >( node.translation[2] ) );
     }
     if ( node.rotation.size() )
     {
@@ -226,9 +226,9 @@ std::unique_ptr<QMatrix4x4> QgsGltfUtils::parseNodeTransform( const tinygltf::No
         QQuaternion( static_cast< float >( node.rotation[3] ), static_cast< float >( node.rotation[0] ), static_cast< float >( node.rotation[1] ), static_cast< float >( node.rotation[2] ) )
       );
     }
-    if ( node.translation.size() )
+    if ( node.scale.size() )
     {
-      matrix->translate( static_cast< float >( node.translation[0] ), static_cast< float >( node.translation[1] ), static_cast< float >( node.translation[2] ) );
+      matrix->scale( static_cast< float >( node.scale[0] ), static_cast< float >( node.scale[1] ), static_cast< float >( node.scale[2] ) );
     }
   }
   return matrix;
@@ -345,7 +345,7 @@ bool QgsGltfUtils::loadImageDataWithQImage(
   return true;
 }
 
-bool QgsGltfUtils::loadGltfModel( const QByteArray &data, tinygltf::Model &model, QString *errors, QString *warnings )
+bool QgsGltfUtils::loadGltfModel( const QByteArray &data, tinygltf::Model &model, QString *errors, QString *warnings, const QString &baseDir )
 {
   tinygltf::TinyGLTF loader;
 
@@ -357,7 +357,6 @@ bool QgsGltfUtils::loadGltfModel( const QByteArray &data, tinygltf::Model &model
   // (and there's a lot of non-compliant GLTF out there!)
   loader.SetParseStrictness( tinygltf::ParseStrictness::Permissive );
 
-  std::string baseDir; // TODO: may be useful to set it from baseUri
   std::string err, warn;
 
   bool res;
@@ -368,11 +367,11 @@ bool QgsGltfUtils::loadGltfModel( const QByteArray &data, tinygltf::Model &model
       *errors = QObject::tr( "GLTF version 1 tiles cannot be loaded" );
       return false;
     }
-    res = loader.LoadBinaryFromMemory( &model, &err, &warn, ( const unsigned char * ) data.constData(), data.size(), baseDir );
+    res = loader.LoadBinaryFromMemory( &model, &err, &warn, ( const unsigned char * ) data.constData(), data.size(), baseDir.toStdString() );
   }
   else
   {
-    res = loader.LoadASCIIFromString( &model, &err, &warn, data.constData(), data.size(), baseDir );
+    res = loader.LoadASCIIFromString( &model, &err, &warn, data.constData(), data.size(), baseDir.toStdString() );
   }
 
   if ( errors )
@@ -409,7 +408,6 @@ std::size_t QgsGltfUtils::sourceSceneForModel( const tinygltf::Model &model, boo
   // just return first scene
   return 0;
 }
-
 
 #ifdef HAVE_DRACO
 
@@ -523,6 +521,7 @@ bool QgsGltfUtils::loadDracoModel( const QByteArray &data, const I3SNodeContext 
       posMetadata->GetEntryDouble( "i3s-scale_x", &scaleX );
       posMetadata->GetEntryDouble( "i3s-scale_y", &scaleY );
     }
+    const bool shouldScaleXY = scaleX != 1 || scaleY != 1;
 
     QgsVector3D nodeCenterLonLat = context.datasetToSceneTransform.transform( context.nodeCenterEcef, Qgis::TransformDirection::Reverse );
 
@@ -537,7 +536,6 @@ bool QgsGltfUtils::loadDracoModel( const QByteArray &data, const I3SNodeContext 
       // when using EPSG:4326, the X,Y coordinates are in degrees(!) relative to the node's center (in lat/lon degrees),
       // but they are scaled (because they are several orders of magnitude smaller than Z coordinates).
       // That scaling is applied so that Draco's compression works well.
-      // when using local CRS, scaling is not applied (not needed)
       if ( context.isGlobalMode )
       {
         double lonDeg = double( values[0] ) * scaleX + nodeCenterLonLat.x();
@@ -549,6 +547,12 @@ bool QgsGltfUtils::loadDracoModel( const QByteArray &data, const I3SNodeContext 
         values[0] = static_cast<float>( localPos.x() );
         values[1] = static_cast<float>( localPos.y() );
         values[2] = static_cast<float>( localPos.z() );
+      }
+      else if ( shouldScaleXY )
+      {
+        // scales may also be defined when using a projected crs
+        values[0] *= scaleX;
+        values[1] *= scaleY;
       }
 
       posPtr[i.value() * 3 + 0] = values[0];

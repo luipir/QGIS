@@ -74,6 +74,7 @@
 #include <QSvgWidget>
 #include <QTextStream>
 #include <QToolButton>
+#include <QToolTip>
 #include <QUiLoader>
 
 #include "moc_qgsattributeform.cpp"
@@ -139,7 +140,28 @@ void QgsAttributeForm::addInterface( QgsAttributeFormInterface *iface )
 
 bool QgsAttributeForm::editable()
 {
-  return mFeature.isValid() && mLayer->isEditable();
+  bool isEditable = false;
+  switch ( mMode )
+  {
+    case QgsAttributeEditorContext::SingleEditMode:
+    case QgsAttributeEditorContext::IdentifyMode:
+    case QgsAttributeEditorContext::FixAttributeMode:
+    case QgsAttributeEditorContext::SearchMode:
+    case QgsAttributeEditorContext::AggregateSearchMode:
+    case QgsAttributeEditorContext::MultiEditMode:
+      isEditable = mFeature.isValid() && mLayer->isEditable();
+      break;
+
+    case QgsAttributeEditorContext::AddFeatureMode:
+      isEditable = mLayer->isEditable();
+      break;
+
+    case QgsAttributeEditorContext::PreviewMode:
+      isEditable = true;
+      break;
+  }
+
+  return isEditable;
 }
 
 void QgsAttributeForm::setMode( QgsAttributeEditorContext::Mode mode )
@@ -314,7 +336,7 @@ void QgsAttributeForm::changeAttribute( const QString &field, const QVariant &va
 
 void QgsAttributeForm::changeGeometry( const QgsGeometry &geometry )
 {
-  mFeature.setGeometry( geometry );
+  mCurrentFormFeature.setGeometry( geometry );
 }
 
 void QgsAttributeForm::setFeature( const QgsFeature &feature )
@@ -366,6 +388,12 @@ bool QgsAttributeForm::saveEdits( QString *error )
   bool changedLayer = false;
 
   QgsFeature updatedFeature = QgsFeature( mFeature );
+  const bool updatedFeatureChangedGeometry = !mFeature.geometry().isExactlyEqual( mCurrentFormFeature.geometry() );
+  if ( updatedFeatureChangedGeometry )
+  {
+    mFeature.setGeometry( mCurrentFormFeature.geometry() );
+  }
+
   if ( mFeature.isValid() || mMode == QgsAttributeEditorContext::AddFeatureMode )
   {
     bool doUpdate = false;
@@ -452,16 +480,17 @@ bool QgsAttributeForm::saveEdits( QString *error )
           const QgsAttributes newValues = updatedFeature.attributes();
           const QVariant lastUsedValuesVariant = mLayer->property( "AttributeFormLastUsedValues" );
           QgsAttributeMap lastUsedValues = lastUsedValuesVariant.isValid() ? lastUsedValuesVariant.value<QgsAttributeMap>() : QgsAttributeMap();
+          const bool reuseAllLastValues = QgsSettingsRegistryCore::settingsDigitizingReuseLastValues->value();
           for ( int idx = 0; idx < fields.count(); ++idx )
           {
             const Qgis::AttributeFormReuseLastValuePolicy reusePolicy = mLayer->editFormConfig().reuseLastValuePolicy( idx );
-            if ( reusePolicy != Qgis::AttributeFormReuseLastValuePolicy::NotAllowed )
+            if ( reuseAllLastValues || reusePolicy != Qgis::AttributeFormReuseLastValuePolicy::NotAllowed )
             {
               const QVariant rememberLastUsedValuesVariant = mLayer->property( "AttributeFormRememberLastUsedValues" );
               QMap<int, bool> rememberLastUsedValues = rememberLastUsedValuesVariant.value<QMap<int, bool>>();
               if ( !rememberLastUsedValues.contains( idx ) )
               {
-                const bool remember = reusePolicy == Qgis::AttributeFormReuseLastValuePolicy::AllowedDefaultOn;
+                const bool remember = reuseAllLastValues || reusePolicy == Qgis::AttributeFormReuseLastValuePolicy::AllowedDefaultOn;
                 rememberLastUsedValues[idx] = remember;
                 mLayer->setProperty( "AttributeFormRememberLastUsedValues", QVariant::fromValue<QMap<int, bool>>( rememberLastUsedValues ) );
               }
@@ -489,7 +518,7 @@ bool QgsAttributeForm::saveEdits( QString *error )
         QgsAttributeMap newValues;
         QgsAttributeMap oldValues;
 
-        int n = 0;
+        int editedCount = 0;
         for ( int i = 0; i < dst.count(); ++i )
         {
           if ( qgsVariantEqual( dst.at( i ), src.at( i ) ) // If field is not changed...
@@ -506,18 +535,31 @@ bool QgsAttributeForm::saveEdits( QString *error )
           newValues[i] = dst.at( i );
           oldValues[i] = src.at( i );
 
-          n++;
+          editedCount++;
         }
 
         auto context = std::make_unique<QgsVectorLayerToolsContext>();
         QgsExpressionContext expressionContext = createExpressionContext( updatedFeature );
         context->setExpressionContext( &expressionContext );
-        success = mLayer->changeAttributeValues( mFeature.id(), newValues, oldValues, false, context.get() );
+        success = mLayer->changeAttributeValues( mFeature.id(), newValues, oldValues, false, context.get() ) && editedCount > 0;
+        if ( success )
+        {
+          mFeature.setAttributes( dst );
+        }
 
-        if ( success && n > 0 )
+        if ( updatedFeatureChangedGeometry && ( success || editedCount == 0 ) )
+        {
+          QgsGeometry geometry = updatedFeature.geometry();
+          success = success || mLayer->changeGeometry( mFeature.id(), geometry, false );
+          if ( success )
+          {
+            mFeature.setGeometry( geometry );
+          }
+        }
+
+        if ( success )
         {
           mLayer->endEditCommand();
-          mFeature.setAttributes( dst );
           changedLayer = true;
         }
         else
@@ -1309,6 +1351,32 @@ void QgsAttributeForm::updateLabels()
       }
     }
   }
+  if ( !mCustomCommentDataDefinedProperties.isEmpty() )
+  {
+    QgsFeature currentFeature;
+    if ( currentFormValuesFeature( currentFeature ) )
+    {
+      QgsExpressionContext context = createExpressionContext( currentFeature );
+
+      for ( auto it = mCustomCommentDataDefinedProperties.constBegin(); it != mCustomCommentDataDefinedProperties.constEnd(); ++it )
+      {
+        QWidget *labelWidget { it.key() };
+        bool ok;
+        const QString value { it->valueAsString( context, QString(), &ok ) };
+        if ( ok && !value.isEmpty() )
+        {
+          const QString fieldName = labelWidget->objectName();
+          const QgsFields fields = mLayer->fields();
+          int idx = fields.lookupField( fieldName );
+
+          if ( idx >= 0 )
+          {
+            labelWidget->setToolTip( QgsFieldModel::fieldToolTipExtended( fields.at( idx ), mLayer, value ) );
+          }
+        }
+      }
+    }
+  }
 }
 
 void QgsAttributeForm::updateEditableState()
@@ -1500,7 +1568,7 @@ void QgsAttributeForm::onUpdatedFields()
         attrs[i] = mFeature.attributes().at( idx );
         if ( mFeature.attributes().at( idx ).userType() != layer()->fields().at( i ).type() )
         {
-          attrs[i].convert( layer()->fields().at( i ).type() );
+          attrs[i].convert( QMetaType( layer()->fields().at( i ).type() ) );
         }
       }
       else
@@ -1583,6 +1651,27 @@ QgsRelationWidgetWrapper *QgsAttributeForm::setupRelationWidgetWrapper( const QS
   return rww;
 }
 
+QToolButton *QgsAttributeForm::createCommentInfoButton( QWidget *labelWidget )
+{
+  QToolButton *infoButton = new QToolButton( labelWidget );
+  infoButton->setIcon( QgsApplication::getThemeIcon( u"/mIndicatorFieldComment.svg"_s, QgsApplication::palette().color( QPalette::WindowText ) ) );
+  infoButton->setFocusPolicy( Qt::NoFocus );
+  // looks like an icon, but on click the tooltip of the label appears
+  infoButton->setAutoRaise( true );
+  infoButton->setStyleSheet(
+    "QToolButton { "
+    "  border: none; "
+    "  background-color: transparent; "
+    "  padding: 0px; "
+    "}"
+  );
+  // connect button to label (for the label's tooltip)
+  connect( infoButton, &QToolButton::clicked, labelWidget, [labelWidget]() { QToolTip::showText( QCursor::pos(), labelWidget->toolTip(), labelWidget ); } );
+  // invisible per default
+  infoButton->setVisible( false );
+  return infoButton;
+}
+
 void QgsAttributeForm::preventFeatureRefresh()
 {
   mPreventFeatureRefresh = true;
@@ -1630,26 +1719,7 @@ bool QgsAttributeForm::needsGeometry() const
 
 void QgsAttributeForm::synchronizeState()
 {
-  bool isEditable = false;
-  switch ( mMode )
-  {
-    case QgsAttributeEditorContext::SingleEditMode:
-    case QgsAttributeEditorContext::IdentifyMode:
-    case QgsAttributeEditorContext::FixAttributeMode:
-    case QgsAttributeEditorContext::SearchMode:
-    case QgsAttributeEditorContext::AggregateSearchMode:
-    case QgsAttributeEditorContext::MultiEditMode:
-      isEditable = mFeature.isValid() && mLayer->isEditable();
-      break;
-
-    case QgsAttributeEditorContext::AddFeatureMode:
-      isEditable = mLayer->isEditable();
-      break;
-
-    case QgsAttributeEditorContext::PreviewMode:
-      isEditable = true;
-      break;
-  }
+  bool isEditable = editable();
 
   for ( QgsWidgetWrapper *ww : std::as_const( mWidgets ) )
   {
@@ -1724,6 +1794,8 @@ void QgsAttributeForm::synchronizeState()
   {
     okButton->setEnabled( isEditable );
   }
+
+  emit editableChanged();
 }
 
 void QgsAttributeForm::init()
@@ -1774,6 +1846,9 @@ void QgsAttributeForm::init()
 
   mFormEditorWidgets.clear();
   mFormWidgets.clear();
+  mEditableDataDefinedProperties.clear();
+  mLabelDataDefinedProperties.clear();
+  mCustomCommentDataDefinedProperties.clear();
 
   // a bar to warn the user with non-blocking messages
   setContentsMargins( 0, 0, 0, 0 );
@@ -1996,7 +2071,8 @@ void QgsAttributeForm::init()
         hasRootFields = true;
         tabWidget = nullptr;
         WidgetInfo widgetInfo = createWidgetFromDef( widgDef, container, mLayer, mContext );
-        QLabel *label = new QLabel( widgetInfo.labelText );
+        QWidget *labelWidget = new QWidget(); //to group label and comment icon in one widget
+        QLabel *label = new QLabel( widgetInfo.labelText, labelWidget );
 
         if ( widgetInfo.labelStyle.overrideColor )
         {
@@ -2011,7 +2087,7 @@ void QgsAttributeForm::init()
           label->setFont( widgetInfo.labelStyle.font );
         }
 
-        label->setToolTip( widgetInfo.toolTip );
+        labelWidget->setToolTip( widgetInfo.toolTip );
         if ( columnCount > 1 && !widgetInfo.labelOnTop )
         {
           label->setAlignment( Qt::AlignRight | Qt::AlignVCenter );
@@ -2019,12 +2095,23 @@ void QgsAttributeForm::init()
 
         label->setBuddy( widgetInfo.widget );
 
+        // Indicator button when a comment is available for the field
+        QToolButton *commentInfoButton = createCommentInfoButton( labelWidget );
+        // Only visible when there is a comment available
+        if ( !widgetInfo.hint.isEmpty() )
+          commentInfoButton->setVisible( true );
+
         // If at least one expanding widget is present do not add a spacer
         if ( widgetInfo.widget
              && widgetInfo.widget->sizePolicy().verticalPolicy() != QSizePolicy::Fixed
              && widgetInfo.widget->sizePolicy().verticalPolicy() != QSizePolicy::Maximum
              && widgetInfo.widget->sizePolicy().verticalPolicy() != QSizePolicy::Preferred )
           addSpacer = false;
+
+        QHBoxLayout *labelLayout = new QHBoxLayout( labelWidget );
+        labelLayout->addWidget( label );
+        labelLayout->addWidget( commentInfoButton );
+        labelLayout->setContentsMargins( 0, 0, 0, 0 );
 
         if ( !widgetInfo.showLabel )
         {
@@ -2049,7 +2136,7 @@ void QgsAttributeForm::init()
         {
           QVBoxLayout *c = new QVBoxLayout();
           label->setSizePolicy( QSizePolicy::Preferred, QSizePolicy::Fixed );
-          c->addWidget( label );
+          c->addWidget( labelWidget );
           c->addWidget( widgetInfo.widget );
           layout->addLayout( c, row, column, 1, 2 );
 
@@ -2068,7 +2155,7 @@ void QgsAttributeForm::init()
         else
         {
           const int widgetColumn = column + 1;
-          layout->addWidget( label, row, column++ );
+          layout->addWidget( labelWidget, row, column++ );
           layout->addWidget( widgetInfo.widget, row, column++ );
 
           if ( widgDef->verticalStretch() > 0 && widgDef->verticalStretch() > layout->rowStretch( row ) )
@@ -2090,12 +2177,24 @@ void QgsAttributeForm::init()
           if ( fieldIdx >= 0 && fieldIdx < mLayer->fields().count() )
           {
             const QString fieldName { mLayer->fields().at( fieldIdx ).name() };
+            label->setObjectName( fieldName );
+
             if ( mLayer->editFormConfig().dataDefinedFieldProperties( fieldName ).hasProperty( QgsEditFormConfig::DataDefinedProperty::Alias ) )
             {
               const QgsProperty property { mLayer->editFormConfig().dataDefinedFieldProperties( fieldName ).property( QgsEditFormConfig::DataDefinedProperty::Alias ) };
               if ( property.isActive() )
               {
                 mLabelDataDefinedProperties[label] = property;
+              }
+            }
+            labelWidget->setObjectName( fieldName );
+            if ( mLayer->editFormConfig().dataDefinedFieldProperties( fieldName ).hasProperty( QgsEditFormConfig::DataDefinedProperty::CustomComment ) )
+            {
+              const QgsProperty property { mLayer->editFormConfig().dataDefinedFieldProperties( fieldName ).property( QgsEditFormConfig::DataDefinedProperty::CustomComment ) };
+              if ( property.isActive() )
+              {
+                mCustomCommentDataDefinedProperties[labelWidget] = property;
+                commentInfoButton->setVisible( true );
               }
             }
             if ( mLayer->editFormConfig().dataDefinedFieldProperties( fieldName ).hasProperty( QgsEditFormConfig::DataDefinedProperty::Editable ) )
@@ -2181,7 +2280,8 @@ void QgsAttributeForm::init()
 
     for ( const QgsField &field : fields )
     {
-      int idx = fields.lookupField( field.name() );
+      const QString fieldName = field.name();
+      int idx = fields.lookupField( fieldName );
       if ( idx < 0 )
         continue;
 
@@ -2189,8 +2289,7 @@ void QgsAttributeForm::init()
         continue;
 
       //show attribute alias if available
-      QString fieldName = mLayer->attributeDisplayName( idx );
-      QString labelText = fieldName;
+      QString labelText = mLayer->attributeDisplayName( idx );
       labelText.replace( '&', "&&"_L1 ); // need to escape '&' or they'll be replace by _ in the label text
 
       const QgsEditorWidgetSetup widgetSetup = QgsGui::editorWidgetRegistry()->findBest( mLayer, field.name() );
@@ -2201,8 +2300,18 @@ void QgsAttributeForm::init()
       bool labelOnTop = mLayer->editFormConfig().labelOnTop( idx );
 
       // This will also create the widget
-      QLabel *label = new QLabel( labelText );
-      label->setToolTip( QgsFieldModel::fieldToolTipExtended( field, mLayer ) );
+      QWidget *labelWidget = new QWidget(); //to group label and comment icon in one widget
+      QLabel *label = new QLabel( labelText, labelWidget );
+      label->setObjectName( fieldName );
+
+      labelWidget->setToolTip( QgsFieldModel::fieldToolTipExtended( field, mLayer ) );
+
+      // Indicator button when a comment is available for the field
+      QToolButton *commentInfoButton = createCommentInfoButton( labelWidget );
+      // Only visible when there is a comment available (not visible when custom comment is an empty string)
+      if ( !field.customComment().isEmpty() || ( field.customComment().isNull() && !field.comment().isEmpty() ) )
+        commentInfoButton->setVisible( true );
+
       QSvgWidget *i = new QSvgWidget();
       i->setFixedSize( 18, 18 );
 
@@ -2212,6 +2321,16 @@ void QgsAttributeForm::init()
         if ( property.isActive() )
         {
           mLabelDataDefinedProperties[label] = property;
+        }
+      }
+      labelWidget->setObjectName( fieldName );
+      if ( mLayer->editFormConfig().dataDefinedFieldProperties( fieldName ).hasProperty( QgsEditFormConfig::DataDefinedProperty::CustomComment ) )
+      {
+        const QgsProperty property { mLayer->editFormConfig().dataDefinedFieldProperties( fieldName ).property( QgsEditFormConfig::DataDefinedProperty::CustomComment ) };
+        if ( property.isActive() )
+        {
+          mCustomCommentDataDefinedProperties[labelWidget] = property;
+          commentInfoButton->setVisible( true );
         }
       }
 
@@ -2273,17 +2392,23 @@ void QgsAttributeForm::init()
         mIconMap[eww->widget()] = i;
       }
 
+      QHBoxLayout *labelLayout = new QHBoxLayout( labelWidget );
+      labelLayout->addWidget( label );
+      labelLayout->addWidget( commentInfoButton );
+      labelLayout->setContentsMargins( 0, 0, 0, 0 );
+
       if ( labelOnTop )
       {
-        gridLayout->addWidget( label, row++, 0, 1, 2 );
+        gridLayout->addWidget( labelWidget, row++, 0, 1, 2 );
         gridLayout->addWidget( w, row++, 0, 1, 2 );
         gridLayout->addWidget( i, row++, 0, 1, 2 );
       }
       else
       {
-        gridLayout->addWidget( label, row, 0 );
-        gridLayout->addWidget( w, row, 1 );
-        gridLayout->addWidget( i, row++, 2 );
+        int widgetColumn = 0;
+        gridLayout->addWidget( labelWidget, row, widgetColumn++ );
+        gridLayout->addWidget( w, row, widgetColumn++ );
+        gridLayout->addWidget( i, row++, widgetColumn++ );
       }
     }
 
@@ -2637,13 +2762,24 @@ QgsAttributeForm::WidgetInfo QgsAttributeForm::createWidgetFromDef( const QgsAtt
         mWidgets.append( eww );
 
         newWidgetInfo.widget->setObjectName( fields.at( fldIdx ).name() );
-        newWidgetInfo.hint = fields.at( fldIdx ).comment();
+        const QString customComment = fields.at( fldIdx ).customComment();
+        newWidgetInfo.hint = customComment.isNull() ? fields.at( fldIdx ).comment() : customComment;
+
+        newWidgetInfo.labelOnTop = mLayer->editFormConfig().labelOnTop( fldIdx );
+        newWidgetInfo.labelText = mLayer->attributeDisplayName( fldIdx );
+        newWidgetInfo.labelText.replace( '&', "&&"_L1 ); // need to escape '&' or they'll be replace by _ in the label text
+
+        newWidgetInfo.toolTip = ( QgsFieldModel::fieldToolTipExtended( fields.at( fldIdx ), mLayer ) );
+      }
+      else
+      {
+        QgsDebugError( u"Attribute form references unknown field '%1' on layer '%2' - skipping widget"_s.arg( fieldDef->name(), mLayer ? mLayer->name() : QString() ) );
+        newWidgetInfo.labelOnTop = false;
+        newWidgetInfo.labelText = fieldDef->name();
+        newWidgetInfo.labelText.replace( '&', "&&"_L1 );
+        newWidgetInfo.toolTip.clear();
       }
 
-      newWidgetInfo.labelOnTop = mLayer->editFormConfig().labelOnTop( fldIdx );
-      newWidgetInfo.labelText = mLayer->attributeDisplayName( fldIdx );
-      newWidgetInfo.labelText.replace( '&', "&&"_L1 ); // need to escape '&' or they'll be replace by _ in the label text
-      newWidgetInfo.toolTip = u"<b>%1</b><p>%2</p>"_s.arg( mLayer->attributeDisplayName( fldIdx ), newWidgetInfo.hint );
       newWidgetInfo.showLabel = widgetDef->showLabel();
 
       break;
@@ -2802,7 +2938,8 @@ QgsAttributeForm::WidgetInfo QgsAttributeForm::createWidgetFromDef( const QgsAtt
         }
         else
         {
-          QLabel *mypLabel = new QLabel( widgetInfo.labelText );
+          QWidget *labelWidget = new QWidget(); //to group label and comment icon in one widget
+          QLabel *mypLabel = new QLabel( widgetInfo.labelText, labelWidget );
 
           if ( widgetInfo.labelStyle.overrideColor )
           {
@@ -2817,6 +2954,12 @@ QgsAttributeForm::WidgetInfo QgsAttributeForm::createWidgetFromDef( const QgsAtt
             mypLabel->setFont( widgetInfo.labelStyle.font );
           }
 
+          // Indicator button when a comment is available for the field
+          QToolButton *commentInfoButton = createCommentInfoButton( labelWidget );
+          // Only visible when there is a comment available
+          if ( !widgetInfo.hint.isEmpty() )
+            commentInfoButton->setVisible( true );
+
           // Alias DD overrides
           if ( childDef->type() == Qgis::AttributeEditorType::Field )
           {
@@ -2826,6 +2969,8 @@ QgsAttributeForm::WidgetInfo QgsAttributeForm::createWidgetFromDef( const QgsAtt
             if ( fldIdx < fields.count() && fldIdx >= 0 )
             {
               const QString fieldName { fields.at( fldIdx ).name() };
+              mypLabel->setObjectName( fieldName );
+
               if ( mLayer->editFormConfig().dataDefinedFieldProperties( fieldName ).hasProperty( QgsEditFormConfig::DataDefinedProperty::Alias ) )
               {
                 const QgsProperty property { mLayer->editFormConfig().dataDefinedFieldProperties( fieldName ).property( QgsEditFormConfig::DataDefinedProperty::Alias ) };
@@ -2842,10 +2987,19 @@ QgsAttributeForm::WidgetInfo QgsAttributeForm::createWidgetFromDef( const QgsAtt
                   mEditableDataDefinedProperties[widgetInfo.widget] = property;
                 }
               }
+              labelWidget->setObjectName( fieldName );
+              if ( mLayer->editFormConfig().dataDefinedFieldProperties( fieldName ).hasProperty( QgsEditFormConfig::DataDefinedProperty::CustomComment ) )
+              {
+                const QgsProperty property { mLayer->editFormConfig().dataDefinedFieldProperties( fieldName ).property( QgsEditFormConfig::DataDefinedProperty::CustomComment ) };
+                if ( property.isActive() )
+                {
+                  mCustomCommentDataDefinedProperties[labelWidget] = property;
+                }
+              }
             }
           }
 
-          mypLabel->setToolTip( widgetInfo.toolTip );
+          labelWidget->setToolTip( widgetInfo.toolTip );
           if ( columnCount > 1 && !widgetInfo.labelOnTop )
           {
             mypLabel->setAlignment( Qt::AlignRight | Qt::AlignVCenter );
@@ -2853,12 +3007,17 @@ QgsAttributeForm::WidgetInfo QgsAttributeForm::createWidgetFromDef( const QgsAtt
 
           mypLabel->setBuddy( widgetInfo.widget );
 
+          QHBoxLayout *labelLayout = new QHBoxLayout( labelWidget );
+          labelLayout->addWidget( mypLabel );
+          labelLayout->addWidget( commentInfoButton );
+          labelLayout->setContentsMargins( 0, 0, 0, 0 );
+
           if ( widgetInfo.labelOnTop )
           {
             widgetColumn = column + 1;
             QVBoxLayout *c = new QVBoxLayout();
             mypLabel->setSizePolicy( QSizePolicy::Preferred, QSizePolicy::Fixed );
-            c->layout()->addWidget( mypLabel );
+            c->addWidget( labelWidget );
             c->layout()->addWidget( widgetInfo.widget );
             gbLayout->addLayout( c, row, column, 1, 2 );
             column += 2;
@@ -2866,7 +3025,7 @@ QgsAttributeForm::WidgetInfo QgsAttributeForm::createWidgetFromDef( const QgsAtt
           else
           {
             widgetColumn = column + 1;
-            gbLayout->addWidget( mypLabel, row, column++ );
+            gbLayout->addWidget( labelWidget, row, column++ );
             gbLayout->addWidget( widgetInfo.widget, row, column++ );
           }
         }
@@ -2918,7 +3077,6 @@ QgsAttributeForm::WidgetInfo QgsAttributeForm::createWidgetFromDef( const QgsAtt
     case Qgis::AttributeEditorType::QmlElement:
     {
       const QgsAttributeEditorQmlElement *elementDef = static_cast<const QgsAttributeEditorQmlElement *>( widgetDef );
-
       QgsQmlWidgetWrapper *qmlWrapper = new QgsQmlWidgetWrapper( mLayer, nullptr, this );
       qmlWrapper->setQmlCode( elementDef->qmlCode() );
       context.setAttributeFormMode( mMode );
@@ -3400,7 +3558,7 @@ void QgsAttributeForm::updateFieldDependenciesDefaultValue( QgsEditorWidgetWrapp
 
     for ( const int id : allAttributeIds )
     {
-      mDefaultValueDependencies.insertMulti( id, eww );
+      mDefaultValueDependencies.insert( id, eww );
     }
   }
   else
@@ -3409,7 +3567,7 @@ void QgsAttributeForm::updateFieldDependenciesDefaultValue( QgsEditorWidgetWrapp
     const QSet<QString> referencedColumns = exp.referencedColumns();
     for ( const QString &referencedColumn : referencedColumns )
     {
-      mDefaultValueDependencies.insertMulti( mLayer->fields().lookupField( referencedColumn ), eww );
+      mDefaultValueDependencies.insert( mLayer->fields().lookupField( referencedColumn ), eww );
     }
   }
 }
@@ -3432,7 +3590,7 @@ void QgsAttributeForm::updateFieldDependenciesVirtualFields( QgsEditorWidgetWrap
 
     for ( const int id : allAttributeIds )
     {
-      mVirtualFieldsDependencies.insertMulti( id, eww );
+      mVirtualFieldsDependencies.insert( id, eww );
     }
   }
   else
@@ -3441,7 +3599,7 @@ void QgsAttributeForm::updateFieldDependenciesVirtualFields( QgsEditorWidgetWrap
     const QSet<QString> referencedColumns = exp.referencedColumns();
     for ( const QString &referencedColumn : referencedColumns )
     {
-      mVirtualFieldsDependencies.insertMulti( mLayer->fields().lookupField( referencedColumn ), eww );
+      mVirtualFieldsDependencies.insert( mLayer->fields().lookupField( referencedColumn ), eww );
     }
   }
 }
@@ -3558,7 +3716,7 @@ QgsFeature QgsAttributeForm::createFeature( QgsVectorLayer *layer, const QgsGeom
     {
       initialAttributeValues.insert( idx, attributes.value( idx ) );
     }
-    else if ( ( reuseAllLastValues || layer->editFormConfig().reuseLastValuePolicy( idx ) != Qgis::AttributeFormReuseLastValuePolicy::NotAllowed ) )
+    else if ( reuseAllLastValues || layer->editFormConfig().reuseLastValuePolicy( idx ) != Qgis::AttributeFormReuseLastValuePolicy::NotAllowed )
     {
       const QVariant lastUsedValuesVariant = layer->property( "AttributeFormLastUsedValues" );
       const QgsAttributeMap lastUsedValues = lastUsedValuesVariant.isValid() ? lastUsedValuesVariant.value<QgsAttributeMap>() : QgsAttributeMap();

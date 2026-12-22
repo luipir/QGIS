@@ -19,6 +19,8 @@
 #define QGSALGORITHMAPPROXIMATEMEDIALAXIS_H
 
 
+#include "qgsconfig.h"
+
 #include "qgis_sip.h"
 #include "qgsprocessingalgorithm.h"
 
@@ -49,8 +51,14 @@ class QgsApproximateMedialAxisAlgorithm : public QgsProcessingFeatureBasedAlgori
     Qgis::ProcessingSourceType outputLayerType() const override;
     Qgis::WkbType outputWkbType( Qgis::WkbType inputWkbType ) const override;
     QgsFields outputFields( const QgsFields &inputFields ) const override;
+    void initParameters( const QVariantMap & ) override;
     bool prepareAlgorithm( const QVariantMap &parameters, QgsProcessingContext &context, QgsProcessingFeedback *feedback ) override;
     QgsFeatureList processFeature( const QgsFeature &feature, QgsProcessingContext &context, QgsProcessingFeedback *feedback ) override;
+
+#ifdef HAVE_SFCGAL
+  private:
+    bool mExtendToEdges = false;
+#endif
 };
 
 ///@endcond PRIVATE

@@ -26,6 +26,10 @@
 #include <QPair>
 #include <QString>
 
+class QgsSettingsEntryStringList;
+class QgsSettingsEntryVariant;
+class QgsProject;
+
 /**
  * \ingroup core
  * \brief List of colors paired with a friendly display name identifying the color
@@ -191,6 +195,10 @@ class CORE_EXPORT QgsUserColorScheme : public QgsGplColorScheme
      */
     void setShowSchemeInMenu( bool show );
 
+#ifndef SIP_RUN
+    static const QgsSettingsEntryStringList *settingsShowInMenuList SIP_SKIP;
+#endif
+
   protected:
     QString mName;
 
@@ -231,6 +239,10 @@ class CORE_EXPORT QgsRecentColorScheme : public QgsColorScheme
      * \see addRecentColor()
      */
     static QColor lastUsedColor();
+
+#ifndef SIP_RUN
+    static const QgsSettingsEntryVariant *settingsRecentColors SIP_SKIP;
+#endif
 };
 
 /**
@@ -254,6 +266,11 @@ class CORE_EXPORT QgsCustomColorScheme : public QgsColorScheme
     bool setColors( const QgsNamedColorList &colors, const QString &context = QString(), const QColor &baseColor = QColor() ) override;
 
     QgsCustomColorScheme *clone() const override SIP_FACTORY;
+
+#ifndef SIP_RUN
+    static const QgsSettingsEntryVariant *settingsPaletteColors SIP_SKIP;
+    static const QgsSettingsEntryVariant *settingsPaletteLabels SIP_SKIP;
+#endif
 };
 
 /**
@@ -264,7 +281,19 @@ class CORE_EXPORT QgsCustomColorScheme : public QgsColorScheme
 class CORE_EXPORT QgsProjectColorScheme : public QgsColorScheme
 {
   public:
-    QgsProjectColorScheme() = default;
+    /**
+     * Constructor for a project color scheme bound to the current QgsProject instance().
+     *
+     * \note Will be removed in QGIS 5.0. Use the constructor which requires an explicit project instead.
+     */
+    Q_DECL_DEPRECATED QgsProjectColorScheme() SIP_DEPRECATED;
+
+    /**
+     * Constructor for a project color scheme bound to the specified \a project.
+     *
+     * \since QGIS 4.4
+     */
+    QgsProjectColorScheme( QgsProject *project );
 
     QString schemeName() const override { return QObject::tr( "Project colors" ); }
 
@@ -277,6 +306,9 @@ class CORE_EXPORT QgsProjectColorScheme : public QgsColorScheme
     bool setColors( const QgsNamedColorList &colors, const QString &context = QString(), const QColor &baseColor = QColor() ) override;
 
     QgsProjectColorScheme *clone() const override SIP_FACTORY;
+
+  private:
+    QgsProject *mProject = nullptr;
 };
 
 #endif

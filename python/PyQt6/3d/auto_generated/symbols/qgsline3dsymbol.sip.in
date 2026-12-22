@@ -28,7 +28,7 @@ from lines using a buffer with given thickness).
     QgsLine3DSymbol();
     ~QgsLine3DSymbol();
 
-    static QgsAbstract3DSymbol *create() /Factory/;
+    static std::unique_ptr<QgsAbstract3DSymbol> create();
 %Docstring
 Creates a new QgsLine3DSymbol.
 
@@ -130,12 +130,14 @@ Sets whether the renderer will render data with simple lines (otherwise
 it uses buffer)
 %End
 
-    QgsAbstractMaterialSettings *materialSettings() const;
+    virtual QgsAbstractMaterialSettings *materialSettings() const;
+
 %Docstring
 Returns material settings used for shading of the symbol
 %End
 
-    void setMaterialSettings( QgsAbstractMaterialSettings *materialSettings /Transfer/ );
+    virtual void setMaterialSettings( QgsAbstractMaterialSettings *materialSettings /Transfer/ );
+
 %Docstring
 Sets the ``material`` settings used for shading of the symbol.
 

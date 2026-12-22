@@ -86,7 +86,7 @@ class CORE_EXPORT Qgs3DSymbolAbstractMetadata
      *
      * \note Not available in Python bindings
      */
-    virtual QgsFeature3DHandler *createFeatureHandler( QgsVectorLayer *layer, const QgsAbstract3DSymbol *symbol ) SIP_FACTORY
+    virtual QgsFeature3DHandler *createFeatureHandler( const QgsVectorLayer *layer, const QgsAbstract3DSymbol *symbol ) SIP_FACTORY
     {
       Q_UNUSED( layer );
       Q_UNUSED( symbol );
@@ -100,10 +100,10 @@ class CORE_EXPORT Qgs3DSymbolAbstractMetadata
 };
 
 //! 3D symbol creation function
-typedef QgsAbstract3DSymbol *( *Qgs3DSymbolCreateFunc )() SIP_SKIP;
+typedef std::unique_ptr<QgsAbstract3DSymbol> ( *Qgs3DSymbolCreateFunc )() SIP_SKIP;
 
 //! 3D symbol widget creation function
-typedef QgsFeature3DHandler *( *Qgs3DSymbolFeatureHandlerFunc )( QgsVectorLayer *, const QgsAbstract3DSymbol * ) SIP_SKIP;
+typedef QgsFeature3DHandler *( *Qgs3DSymbolFeatureHandlerFunc )( const QgsVectorLayer *, const QgsAbstract3DSymbol * ) SIP_SKIP;
 
 //! 3D symbol widget creation function
 typedef Qgs3DSymbolWidget *( *Qgs3DSymbolWidgetFunc )( QgsVectorLayer * ) SIP_SKIP;
@@ -158,9 +158,9 @@ class CORE_EXPORT Qgs3DSymbolMetadata : public Qgs3DSymbolAbstractMetadata
      */
     void setFeatureHandlerFunction( Qgs3DSymbolFeatureHandlerFunc function ) { mFeatureHandlerFunc = function; }
 
-    QgsAbstract3DSymbol *create() override SIP_FACTORY { return mCreateFunc ? mCreateFunc() : nullptr; }
+    QgsAbstract3DSymbol *create() override SIP_FACTORY;
     Qgs3DSymbolWidget *createSymbolWidget( QgsVectorLayer *vl ) override SIP_FACTORY { return mWidgetFunc ? mWidgetFunc( vl ) : nullptr; }
-    QgsFeature3DHandler *createFeatureHandler( QgsVectorLayer *layer, const QgsAbstract3DSymbol *symbol ) override SIP_FACTORY
+    QgsFeature3DHandler *createFeatureHandler( const QgsVectorLayer *layer, const QgsAbstract3DSymbol *symbol ) override SIP_FACTORY
     {
       return mFeatureHandlerFunc ? mFeatureHandlerFunc( layer, symbol ) : nullptr;
     }
@@ -209,14 +209,14 @@ class CORE_EXPORT Qgs3DSymbolRegistry
      *
      * Returns NULLPTR if the specified type is not found in the registry.
      */
-    QgsAbstract3DSymbol *createSymbol( const QString &type ) const SIP_FACTORY;
+    std::unique_ptr<QgsAbstract3DSymbol> createSymbol( const QString &type ) const;
 
     /**
      * Creates a new instance of the default 3D symbol for the specified geometry \a type.
      *
      * The caller takes ownership of the returned symbol.
      */
-    QgsAbstract3DSymbol *defaultSymbolForGeometryType( Qgis::GeometryType type ) SIP_FACTORY;
+    std::unique_ptr<QgsAbstract3DSymbol> defaultSymbolForGeometryType( Qgis::GeometryType type );
 
 #ifndef SIP_RUN
 
@@ -227,7 +227,7 @@ class CORE_EXPORT Qgs3DSymbolRegistry
      *
      * \note Not available in Python bindings
      */
-    QgsFeature3DHandler *createHandlerForSymbol( QgsVectorLayer *layer, const QgsAbstract3DSymbol *symbol ) SIP_FACTORY;
+    QgsFeature3DHandler *createHandlerForSymbol( const QgsVectorLayer *layer, const QgsAbstract3DSymbol *symbol );
 #endif
 
   private:

@@ -41,7 +41,7 @@ from qgis.core import (
     QgsVectorLayerUtils,
     QgsWkbTypes,
 )
-from qgis.PyQt.QtCore import QCoreApplication, QTemporaryDir, QVariant
+from qgis.PyQt.QtCore import QTemporaryDir, QVariant
 from qgis.testing import QgisTestCase, start_app
 from utilities import unitTestDataPath
 
@@ -87,10 +87,6 @@ class TestQgsProcessingInPlace(QgisTestCase):
         super().setUpClass()
 
         """Run before all tests"""
-        QCoreApplication.setOrganizationName("QGIS_Test")
-        QCoreApplication.setOrganizationDomain("QGIS_TestPyQgsProcessingInPlace.com")
-        QCoreApplication.setApplicationName("QGIS_TestPyQgsProcessingInPlace")
-        QgsSettings().clear()
         Processing.initialize()
         QgsApplication.processingRegistry().addProvider(QgsNativeAlgorithms())
         cls.registry = QgsApplication.instance().processingRegistry()
@@ -251,8 +247,8 @@ class TestQgsProcessingInPlace(QgisTestCase):
         self._support_inplace_edit_tester("native:subdivide", GEOMETRY_ONLY)
         self._support_inplace_edit_tester("native:translategeometry", GEOMETRY_ONLY)
         self._support_inplace_edit_tester("native:swapxy", GEOMETRY_ONLY)
-        self._support_inplace_edit_tester("qgis:linestopolygons", NONE)
-        self._support_inplace_edit_tester("qgis:polygonstolines", NONE)
+        self._support_inplace_edit_tester("native:linestopolygons", NONE)
+        self._support_inplace_edit_tester("native:polygonstolines", NONE)
         self._support_inplace_edit_tester("native:boundary", NONE)
         self._support_inplace_edit_tester("native:clip", GEOMETRY_ONLY)
         self._support_inplace_edit_tester("native:difference", GEOMETRY_ONLY)

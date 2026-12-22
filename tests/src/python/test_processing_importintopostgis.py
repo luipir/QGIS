@@ -13,7 +13,6 @@ __copyright__ = "Copyright 2019, The QGIS Project"
 import unittest
 
 from processing.core.Processing import Processing
-from processing.gui.AlgorithmExecutor import execute
 from qgis.analysis import QgsNativeAlgorithms
 from qgis.core import (
     QgsApplication,
@@ -22,7 +21,6 @@ from qgis.core import (
     QgsSettings,
     QgsVectorLayer,
 )
-from qgis.PyQt.QtCore import QCoreApplication
 from qgis.testing import QgisTestCase, start_app
 from utilities import unitTestDataPath
 
@@ -42,10 +40,6 @@ class TestExportToPostGis(QgisTestCase):
     def setUpClass(cls):
         """Run before all tests"""
         super().setUpClass()
-        QCoreApplication.setOrganizationName("QGIS_Test")
-        QCoreApplication.setOrganizationDomain("QGIS_TestPyQgsExportToPostgis.com")
-        QCoreApplication.setApplicationName("QGIS_TestPyQgsExportToPostgis")
-        QgsSettings().clear()
         Processing.initialize()
         QgsApplication.processingRegistry().addProvider(QgsNativeAlgorithms())
         cls.registry = QgsApplication.instance().processingRegistry()
@@ -81,8 +75,8 @@ class TestExportToPostGis(QgisTestCase):
 
         feedback = ConsoleFeedBack()
         context = QgsProcessingContext()
-        # Note: the following returns true also in case of errors ...
-        self.assertTrue(execute(alg, parameters, context, feedback))
+        results, ok = alg.run(parameters, context, feedback)
+        self.assertTrue(ok)
         # ... so we check the log
         self.assertEqual(feedback._errors, [])
 

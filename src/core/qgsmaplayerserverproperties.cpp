@@ -18,6 +18,7 @@
 #include "qgsmaplayerserverproperties.h"
 
 #include "qgsmaplayer.h"
+#include "qgstemporalutils.h"
 #include "vector/qgsvectorlayer.h"
 
 #include <QDomNode>
@@ -52,7 +53,7 @@ bool QgsServerWmsDimensionProperties::WmsDimensionInfo::operator==( const WmsDim
          && units == other.units
          && unitSymbol == other.unitSymbol
          && defaultDisplayType == other.defaultDisplayType
-         && referenceValue == other.referenceValue;
+         && mReferenceValue == other.mReferenceValue;
 }
 
 bool QgsServerWmsDimensionProperties::WmsDimensionInfo::operator!=( const WmsDimensionInfo &other ) const
@@ -103,6 +104,127 @@ void QgsServerMetadataUrlProperties::writeXml( QDomNode &layer_node, QDomDocumen
   }
 }
 
+
+// QgsMapLayerServerProperties::WmsDimensionInfo
+
+QString QgsMapLayerServerProperties::WmsDimensionInfo::resolutionString( Qgis::WmsDimensionResolutionType dimResolutionType, const QString &dimCustomResolution )
+{
+  switch ( dimResolutionType )
+  {
+    case Qgis::WmsDimensionResolutionType::Disabled:
+      return u""_s;
+
+    case Qgis::WmsDimensionResolutionType::Custom:
+      return dimCustomResolution.trimmed();
+
+    case Qgis::WmsDimensionResolutionType::Yearly:
+      return u"P1Y"_s;
+
+    case Qgis::WmsDimensionResolutionType::Monthly:
+      return u"P1M"_s;
+
+    case Qgis::WmsDimensionResolutionType::Weekly:
+      return u"P1W"_s;
+
+    case Qgis::WmsDimensionResolutionType::Daily:
+      return u"P1D"_s;
+
+    case Qgis::WmsDimensionResolutionType::Hourly:
+      return u"PT1H"_s;
+
+    case Qgis::WmsDimensionResolutionType::EveryMinute:
+      return u"PT1M"_s;
+
+    case Qgis::WmsDimensionResolutionType::EverySecond:
+      return u"PT1S"_s;
+  }
+
+  BUILTIN_UNREACHABLE
+}
+
+QString QgsMapLayerServerProperties::WmsDimensionInfo::resolutionDisplayString( bool &ok ) const
+{
+  const QgsTimeDuration resolution = QgsTimeDuration::fromString( resolutionString( resolutionType, customResolution ), ok );
+  return ok ? resolution.toDisplayString() : QObject::tr( "Invalid resolution." );
+}
+
+QString QgsMapLayerServerProperties::WmsDimensionInfo::resolutionDisplayString( Qgis::WmsDimensionResolutionType dimResolutionType, const QString &dimCustomResolution, bool &ok )
+{
+  const QgsTimeDuration resolution = QgsTimeDuration::fromString( resolutionString( dimResolutionType, dimCustomResolution ), ok );
+  return ok ? resolution.toDisplayString() : QObject::tr( "Invalid resolution." );
+}
+
+QString QgsMapLayerServerProperties::WmsDimensionInfo::intervalDisplayString( const QVariant &minimumValue, const QVariant &maximumValue )
+{
+  return QObject::tr( "Between %1 and %2." ).arg( minimumValue.toString(), maximumValue.toString() );
+}
+
+QString QgsMapLayerServerProperties::WmsDimensionInfo::intervalResolutionString( const QVariant &minimumValue, const QVariant &maximumValue ) const
+{
+  return intervalResolutionString( minimumValue, maximumValue, resolutionType, customResolution );
+}
+
+QString QgsMapLayerServerProperties::WmsDimensionInfo::resolutionTypeToString( Qgis::WmsDimensionResolutionType resolutionType )
+{
+  switch ( resolutionType )
+  {
+    case Qgis::WmsDimensionResolutionType::Disabled:
+      return QObject::tr( "Disabled" );
+
+    case Qgis::WmsDimensionResolutionType::Custom:
+      return QObject::tr( "Custom" );
+
+    case Qgis::WmsDimensionResolutionType::Yearly:
+      return QObject::tr( "Yearly" );
+
+    case Qgis::WmsDimensionResolutionType::Monthly:
+      return QObject::tr( "Monthly" );
+
+    case Qgis::WmsDimensionResolutionType::Weekly:
+      return QObject::tr( "Weekly" );
+
+    case Qgis::WmsDimensionResolutionType::Daily:
+      return QObject::tr( "Daily" );
+
+    case Qgis::WmsDimensionResolutionType::Hourly:
+      return QObject::tr( "Hourly" );
+
+    case Qgis::WmsDimensionResolutionType::EveryMinute:
+      return QObject::tr( "Every Minute" );
+
+    case Qgis::WmsDimensionResolutionType::EverySecond:
+      return QObject::tr( "Every Second" );
+  }
+
+  BUILTIN_UNREACHABLE
+}
+
+QString QgsMapLayerServerProperties::WmsDimensionInfo::intervalResolutionString(
+  const QVariant &minimumValue, const QVariant &maximumValue, Qgis::WmsDimensionResolutionType dimResolutionType, const QString &dimCustomResolution
+)
+{
+  const QString formattedInterval = u"%1/%2"_s.arg( minimumValue.toString(), maximumValue.toString() );
+  const QString formattedResolution = resolutionString( dimResolutionType, dimCustomResolution );
+  return formattedResolution.isEmpty() ? formattedInterval : u"%1/%2"_s.arg( formattedInterval, formattedResolution );
+}
+
+QString QgsMapLayerServerProperties::WmsDimensionInfo::intervalResolutionDisplayString(
+  const QVariant &minimumValue, const QVariant &maximumValue, Qgis::WmsDimensionResolutionType dimResolutionType, const QString &dimCustomResolution, bool &resolutionOk
+)
+{
+  const QString resolutionText = resolutionDisplayString( dimResolutionType, dimCustomResolution, resolutionOk );
+  if ( resolutionOk )
+  {
+    QString intervalText = intervalDisplayString( minimumValue, maximumValue );
+    intervalText.append( "\n" );
+    return intervalText.append( resolutionText );
+  }
+  else
+  {
+    return resolutionText; // Contains 'invalid' message.
+  }
+}
+
 // QgsServerWmsDimensionProperties
 
 bool QgsServerWmsDimensionProperties::operator==( const QgsServerWmsDimensionProperties &other ) const
@@ -133,10 +255,22 @@ void QgsServerWmsDimensionProperties::setWmsDimensions( const QList<QgsServerWms
 QMap<int, QString> QgsServerWmsDimensionProperties::wmsDimensionDefaultDisplayLabels()
 {
   QMap<int, QString> labels;
-  labels[QgsServerWmsDimensionProperties::WmsDimensionInfo::AllValues] = QObject::tr( "All values" );
-  labels[QgsServerWmsDimensionProperties::WmsDimensionInfo::MinValue] = QObject::tr( "Min value" );
-  labels[QgsServerWmsDimensionProperties::WmsDimensionInfo::MaxValue] = QObject::tr( "Max value" );
-  labels[QgsServerWmsDimensionProperties::WmsDimensionInfo::ReferenceValue] = QObject::tr( "Reference value" );
+  const QMap<Qgis::WmsDimensionDefaultDisplay, QString> descriptions = wmsDimensionDefaultDisplayDescriptions();
+  for ( auto it = descriptions.cbegin(); it != descriptions.cend(); it++ )
+  {
+    labels[static_cast<int>( it.key() )] = descriptions[it.key()];
+  }
+
+  return labels;
+}
+
+QMap<Qgis::WmsDimensionDefaultDisplay, QString> QgsServerWmsDimensionProperties::wmsDimensionDefaultDisplayDescriptions()
+{
+  QMap<Qgis::WmsDimensionDefaultDisplay, QString> labels;
+  labels[Qgis::WmsDimensionDefaultDisplay::AllValues] = QObject::tr( "All Values" );
+  labels[Qgis::WmsDimensionDefaultDisplay::MinValue] = QObject::tr( "Minimum Value" );
+  labels[Qgis::WmsDimensionDefaultDisplay::MaxValue] = QObject::tr( "Maximum Value" );
+  labels[Qgis::WmsDimensionDefaultDisplay::ReferenceValue] = QObject::tr( "Reference Value" );
   return labels;
 }
 
@@ -175,11 +309,12 @@ void QgsServerWmsDimensionProperties::readXml( const QDomNode &layer_node )
 {
   reset();
 
-  // Apply only for vector layers
-  if ( !layer() || layer()->type() != Qgis::LayerType::Vector )
+  // Apply only for vector layers and layer tree group
+  if ( layer() && layer()->type() != Qgis::LayerType::Vector )
     return;
 
-  const QgsFields fields = static_cast<const QgsVectorLayer *>( layer() )->fields();
+  const QgsVectorLayer *vl = qobject_cast<const QgsVectorLayer *>( layer() );
+
   // QGIS Server WMS Dimensions
   const QDomNode wmsDimsNode = layer_node.namedItem( u"wmsDimensions"_s );
   if ( wmsDimsNode.isNull() )
@@ -193,29 +328,38 @@ void QgsServerWmsDimensionProperties::readXml( const QDomNode &layer_node )
     const QDomElement dimElem = wmsDimsList.at( i ).toElement();
     const QString dimName = dimElem.attribute( u"name"_s );
     const QString dimFieldName = dimElem.attribute( u"fieldName"_s );
-    // check field name
-    const int dimFieldNameIndex = fields.indexOf( dimFieldName );
-    if ( dimFieldNameIndex == -1 )
-    {
-      continue;
-    }
+    const Qgis::WmsDimensionDefaultDisplay dimDefaultDisplayType = static_cast<Qgis::WmsDimensionDefaultDisplay>( dimElem.attribute( u"defaultDisplayType"_s ).toInt() );
+    const QString dimRefValueStr = dimElem.attribute( u"referenceValue"_s );
+
+    const bool dimUseInterval = dimElem.attribute( u"useInterval"_s, u"0"_s ) == "1"_L1;
+    const Qgis::WmsDimensionResolutionType dimResolutionType = qgsEnumKeyToValue( dimElem.attribute( u"resolutionType"_s ), Qgis::WmsDimensionResolutionType::Disabled );
+    const QString dimCustomResolution = dimElem.attribute( u"customResolution"_s );
+
     QVariant dimRefValue;
-    const int dimDefaultDisplayType = dimElem.attribute( u"defaultDisplayType"_s ).toInt();
-    if ( dimDefaultDisplayType == QgsServerWmsDimensionProperties::WmsDimensionInfo::AllValues )
+    if ( vl )
     {
-      const QString dimRefValueStr = dimElem.attribute( u"referenceValue"_s );
+      // check field name
+      const QgsFields fields = vl->fields();
+      const int dimFieldNameIndex = fields.indexOf( dimFieldName );
+      if ( dimFieldNameIndex == -1 )
+        continue;
+
       if ( !dimRefValueStr.isEmpty() )
       {
         const QgsField dimField = fields.at( dimFieldNameIndex );
         dimRefValue = QVariant( dimRefValueStr );
         if ( !dimField.convertCompatible( dimRefValue ) )
-        {
           continue;
-        }
       }
     }
+    // layer tree group
+    else if ( dimName == QgsServerWmsDimensionProperties::TIME_DIMENSION_NAME )
+    {
+      dimRefValue = QDateTime::fromString( dimRefValueStr, Qt::ISODate );
+    }
+
     QgsServerWmsDimensionProperties::WmsDimensionInfo
-      dim( dimName, dimFieldName, dimElem.attribute( u"endFieldName"_s ), dimElem.attribute( u"units"_s ), dimElem.attribute( u"unitSymbol"_s ), dimDefaultDisplayType, dimRefValue );
+      dim( dimName, dimFieldName, dimElem.attribute( u"endFieldName"_s ), dimElem.attribute( u"units"_s ), dimElem.attribute( u"unitSymbol"_s ), dimDefaultDisplayType, dimRefValue, dimUseInterval, dimResolutionType, dimCustomResolution );
     //XXX This add O(n^2) complexity !!!!
     // addWmsDimension( dim );
     // Better to trust the XML:
@@ -233,12 +377,30 @@ void QgsServerWmsDimensionProperties::writeXml( QDomNode &layer_node, QDomDocume
     {
       QDomElement dimElem = document.createElement( u"dimension"_s );
       dimElem.setAttribute( u"name"_s, dim.name );
-      dimElem.setAttribute( u"fieldName"_s, dim.fieldName );
-      dimElem.setAttribute( u"endFieldName"_s, dim.endFieldName );
-      dimElem.setAttribute( u"units"_s, dim.units );
-      dimElem.setAttribute( u"unitSymbol"_s, dim.unitSymbol );
-      dimElem.setAttribute( u"defaultDisplayType"_s, dim.defaultDisplayType );
-      dimElem.setAttribute( u"referenceValue"_s, dim.referenceValue.toString() );
+
+      if ( !dim.fieldName.isEmpty() )
+        dimElem.setAttribute( u"fieldName"_s, dim.fieldName );
+
+      if ( !dim.endFieldName.isEmpty() )
+        dimElem.setAttribute( u"endFieldName"_s, dim.endFieldName );
+
+      if ( !dim.units.isEmpty() )
+        dimElem.setAttribute( u"units"_s, dim.units );
+
+      if ( !dim.unitSymbol.isEmpty() )
+        dimElem.setAttribute( u"unitSymbol"_s, dim.unitSymbol );
+
+      dimElem.setAttribute( u"defaultDisplayType"_s, static_cast<int>( dim.defaultDisplayType ) );
+
+      if ( !dim.referenceValue().isNull() )
+        dimElem.setAttribute( u"referenceValue"_s, dim.referenceValue().toString() );
+
+      dimElem.setAttribute( u"useInterval"_s, dim.useInterval ? u"1"_s : u"0"_s );
+      dimElem.setAttribute( u"resolutionType"_s, qgsEnumValueToKey( dim.resolutionType ) );
+
+      if ( !dim.customResolution.isEmpty() )
+        dimElem.setAttribute( u"customResolution"_s, dim.customResolution );
+
       wmsDimsElem.appendChild( dimElem );
     }
     layer_node.appendChild( wmsDimsElem );
@@ -259,6 +421,7 @@ void QgsMapLayerServerProperties::copyTo( QgsMapLayerServerProperties *propertie
 
   properties->setShortName( mShortName );
   properties->setTitle( mTitle );
+  properties->setWfsTitle( mWfsTitle );
   properties->setAbstract( mAbstract );
   properties->setKeywordList( mKeywordList );
   properties->setDataUrl( mDataUrl );
@@ -275,6 +438,7 @@ bool QgsMapLayerServerProperties::operator==( const QgsMapLayerServerProperties 
          && QgsServerWmsDimensionProperties::operator==( other )
          && mShortName == other.mShortName
          && mTitle == other.mTitle
+         && mWfsTitle == other.mWfsTitle
          && mAbstract == other.mAbstract
          && mKeywordList == other.mKeywordList
          && mDataUrl == other.mDataUrl

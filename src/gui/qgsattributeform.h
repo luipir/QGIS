@@ -26,6 +26,7 @@
 #include <QDialogButtonBox>
 #include <QLabel>
 #include <QMultiMap>
+#include <QToolButton>
 #include <QWidget>
 
 class QgsAttributeFormInterface;
@@ -290,6 +291,12 @@ class GUI_EXPORT QgsAttributeForm : public QWidget
      */
     void openFilteredFeaturesAttributeTable( const QString &filter );
 
+    /**
+     * Emitted when the editable state of the attribute form has changed.
+     * \since QGIS 4.4
+     */
+    void editableChanged();
+
   public slots:
 
     /**
@@ -466,6 +473,8 @@ class GUI_EXPORT QgsAttributeForm : public QWidget
     Q_DECL_DEPRECATED QgsRelationWidgetWrapper *setupRelationWidgetWrapper( const QgsRelation &rel, const QgsAttributeEditorContext &context ) SIP_DEPRECATED;
     QgsRelationWidgetWrapper *setupRelationWidgetWrapper( const QString &relationWidgetTypeId, const QgsRelation &rel, const QgsAttributeEditorContext &context );
 
+    QToolButton *createCommentInfoButton( QWidget *labelWidget );
+
     QgsVectorLayer *mLayer = nullptr;
     QgsFeature mFeature;
     QgsFeature mCurrentFormFeature;
@@ -484,6 +493,7 @@ class GUI_EXPORT QgsAttributeForm : public QWidget
     QMap<const QgsVectorLayerJoinInfo *, QgsFeature> mJoinedFeatures;
     QMap<QLabel *, QgsProperty> mLabelDataDefinedProperties;
     QMap<QWidget *, QgsProperty> mEditableDataDefinedProperties;
+    QMap<QWidget *, QgsProperty> mCustomCommentDataDefinedProperties;
     bool mValuesInitialized = false;
     bool mDirty = false;
     bool mIsSettingFeature = false;
@@ -584,6 +594,7 @@ class GUI_EXPORT QgsAttributeForm : public QWidget
     friend class TestQgsDualView;
     friend class TestQgsAttributeForm;
     friend class TestQgsValueRelationWidgetWrapper;
+    friend class TestQgsQmlWidgetWrapper;
 };
 
 #endif // QGSATTRIBUTEFORM_H

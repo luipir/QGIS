@@ -28,7 +28,9 @@
 #include "qgsrastershader.h"
 #include "qgsrastersinglecolorrenderer.h"
 #include "qgsrastertransparency.h"
-#include "qgssettings.h"
+#include "qgsrastervectorfieldrenderer.h"
+#include "qgssettingsentryimpl.h"
+#include "qgssettingstree.h"
 #include "qgssinglebandcolordatarenderer.h"
 #include "qgssinglebandgrayrenderer.h"
 #include "qgssinglebandpseudocolorrenderer.h"
@@ -37,6 +39,17 @@
 #include <QString>
 
 using namespace Qt::StringLiterals;
+
+const QgsSettingsEntryInteger *QgsRasterRendererRegistry::settingsDefaultRedBand
+  = new QgsSettingsEntryInteger( u"default-red-band"_s, QgsSettingsTree::sTreeRaster, 1, u"Default band number assigned to the red channel when creating an RGB renderer for a multi-band raster."_s );
+const QgsSettingsEntryInteger *QgsRasterRendererRegistry::settingsDefaultGreenBand
+  = new QgsSettingsEntryInteger( u"default-green-band"_s, QgsSettingsTree::sTreeRaster, 2, u"Default band number assigned to the green channel when creating an RGB renderer for a multi-band raster."_s );
+const QgsSettingsEntryInteger *QgsRasterRendererRegistry::settingsDefaultBlueBand
+  = new QgsSettingsEntryInteger( u"default-blue-band"_s, QgsSettingsTree::sTreeRaster, 3, u"Default band number assigned to the blue channel when creating an RGB renderer for a multi-band raster."_s );
+const QgsSettingsEntryBool *QgsRasterRendererRegistry::settingsUseStandardDeviation
+  = new QgsSettingsEntryBool( u"use-standard-deviation"_s, QgsSettingsTree::sTreeRaster, false, u"If true, newly created raster renderers use a standard-deviation based contrast enhancement by default."_s );
+const QgsSettingsEntryDouble *QgsRasterRendererRegistry::settingsDefaultStandardDeviation
+  = new QgsSettingsEntryDouble( u"default-standard-deviation"_s, QgsSettingsTree::sTreeRaster, 2.0, u"Default standard deviation multiplier used to compute min/max values for raster contrast enhancement when \"use-standard-deviation\" is enabled."_s );
 
 QgsRasterRendererRegistryEntry::QgsRasterRendererRegistryEntry(
   const QString &name, const QString &visibleName, QgsRasterRendererCreateFunc rendererFunction, QgsRasterRendererWidgetCreateFunc widgetFunction, Qgis::RasterRendererCapabilities capabilities
@@ -64,6 +77,7 @@ QgsRasterRendererRegistry::QgsRasterRendererRegistry()
   insert( QgsRasterRendererRegistryEntry( u"singlecolor"_s, QObject::tr( "Single color" ), QgsRasterSingleColorRenderer::create, nullptr ) );
   insert( QgsRasterRendererRegistryEntry( u"hillshade"_s, QObject::tr( "Hillshade" ), QgsHillshadeRenderer::create, nullptr ) );
   insert( QgsRasterRendererRegistryEntry( u"contour"_s, QObject::tr( "Contours" ), QgsRasterContourRenderer::create, nullptr ) );
+  insert( QgsRasterRendererRegistryEntry( u"vectorfield"_s, QObject::tr( "Vector field" ), QgsRasterVectorFieldRenderer::create, nullptr, Qgis::RasterRendererCapability::UsesMultipleBands ) );
 }
 
 void QgsRasterRendererRegistry::insert( const QgsRasterRendererRegistryEntry &entry )
@@ -119,7 +133,7 @@ Qgis::RasterRendererCapabilities QgsRasterRendererRegistry::rendererCapabilities
   return Qgis::RasterRendererCapabilities();
 }
 
-QgsRasterRenderer *QgsRasterRendererRegistry::defaultRendererForDrawingStyle( Qgis::RasterDrawingStyle drawingStyle, QgsRasterDataProvider *provider ) const
+std::unique_ptr<QgsRasterRenderer> QgsRasterRendererRegistry::defaultRendererForDrawingStyle( Qgis::RasterDrawingStyle drawingStyle, QgsRasterDataProvider *provider ) const
 {
   if ( !provider || provider->bandCount() < 1 )
   {
@@ -134,13 +148,10 @@ QgsRasterRenderer *QgsRasterRendererRegistry::defaultRendererForDrawingStyle( Qg
       const int grayBand = 1; //reasonable default
 
       // first preference -- use attribute table to generate classes
-      if ( provider->attributeTable( grayBand ) )
+      const QgsRasterAttributeTable *attributeTable { provider->attributeTable( grayBand ) };
+      if ( attributeTable && attributeTable->hasColor() )
       {
         std::unique_ptr<QgsColorRamp> ramp;
-        if ( !provider->attributeTable( grayBand )->hasColor() )
-        {
-          ramp = std::make_unique< QgsRandomColorRamp >();
-        }
         const QgsPalettedRasterRenderer::MultiValueClassData classes = QgsPalettedRasterRenderer::rasterAttributeTableToClassData( provider->attributeTable( grayBand ), -1, ramp.get() );
         if ( !classes.empty() )
         {
@@ -151,9 +162,36 @@ QgsRasterRenderer *QgsRasterRendererRegistry::defaultRendererForDrawingStyle( Qg
       // second preference -- use raster color table to generate classes
       if ( !renderer )
       {
-        const QgsPalettedRasterRenderer::ClassData classes = QgsPalettedRasterRenderer::colorTableToClassData( provider->colorTable( grayBand ) );
+        QgsPalettedRasterRenderer::ClassData classes = QgsPalettedRasterRenderer::colorTableToClassData( provider->colorTable( grayBand ) );
         if ( !classes.empty() )
         {
+          // If there is an attribute table (with no colors), try to get the labels for the colors
+          if ( attributeTable
+               && attributeTable->fieldsByUsage( Qgis::RasterAttributeTableFieldUsage::MinMax ).size() > 0
+               && attributeTable->fieldsByUsage( Qgis::RasterAttributeTableFieldUsage::Name ).size() > 0 )
+          {
+            const QgsRasterAttributeTable::Field minMaxFld = attributeTable->fieldsByUsage( Qgis::RasterAttributeTableFieldUsage::MinMax ).first();
+            const QgsRasterAttributeTable::Field nameFld = attributeTable->fieldsByUsage( Qgis::RasterAttributeTableFieldUsage::Name ).first();
+            const int fieldValueIndex = attributeTable->fields().indexOf( minMaxFld );
+            const int fieldNameIndex = attributeTable->fields().indexOf( nameFld );
+            QMap<double, QString> ratLabelsMap;
+            const QList<QList<QVariant>> constRatData = attributeTable->data();
+            for ( const auto &row : constRatData )
+            {
+              const double fieldValue = row.value( fieldValueIndex ).toDouble();
+              const QString fieldName = row.value( fieldNameIndex ).toString();
+              ratLabelsMap.insert( fieldValue, fieldName );
+            }
+
+            for ( qsizetype i = 0; i < classes.size(); ++i )
+            {
+              QgsPalettedRasterRenderer::Class &classData = classes[i];
+              if ( ratLabelsMap.contains( classData.value ) )
+              {
+                classData.label = ratLabelsMap.value( classData.value );
+              }
+            }
+          }
           renderer = std::make_unique< QgsPalettedRasterRenderer >( provider, grayBand, classes );
         }
       }
@@ -180,7 +218,7 @@ QgsRasterRenderer *QgsRasterRendererRegistry::defaultRendererForDrawingStyle( Qg
       QString ratErrorMessage;
       if ( QgsRasterAttributeTable *rat = provider->attributeTable( grayBand ); rat && rat->isValid( &ratErrorMessage ) )
       {
-        renderer.reset( rat->createRenderer( provider, grayBand ) );
+        renderer = rat->createRenderer( provider, grayBand );
       }
 
       if ( !ratErrorMessage.isEmpty() )
@@ -213,19 +251,17 @@ QgsRasterRenderer *QgsRasterRendererRegistry::defaultRendererForDrawingStyle( Qg
     }
     case Qgis::RasterDrawingStyle::MultiBandColor:
     {
-      const QgsSettings s;
-
-      int redBand = s.value( u"/Raster/defaultRedBand"_s, 1 ).toInt();
+      int redBand = settingsDefaultRedBand->value();
       if ( redBand < 0 || redBand > provider->bandCount() )
       {
         redBand = -1;
       }
-      int greenBand = s.value( u"/Raster/defaultGreenBand"_s, 2 ).toInt();
+      int greenBand = settingsDefaultGreenBand->value();
       if ( greenBand < 0 || greenBand > provider->bandCount() )
       {
         greenBand = -1;
       }
-      int blueBand = s.value( u"/Raster/defaultBlueBand"_s, 3 ).toInt();
+      int blueBand = settingsDefaultBlueBand->value();
       if ( blueBand < 0 || blueBand > provider->bandCount() )
       {
         blueBand = -1;
@@ -254,7 +290,7 @@ QgsRasterRenderer *QgsRasterRendererRegistry::defaultRendererForDrawingStyle( Qg
     tr->setTransparentThreeValuePixelList( {} );
   }
   renderer->setRasterTransparency( tr.release() );
-  return renderer.release();
+  return renderer;
 }
 
 bool QgsRasterRendererRegistry::minMaxValuesForBand( int band, QgsRasterDataProvider *provider, double &minValue, double &maxValue ) const
@@ -267,12 +303,11 @@ bool QgsRasterRendererRegistry::minMaxValuesForBand( int band, QgsRasterDataProv
   minValue = 0;
   maxValue = 0;
 
-  const QgsSettings s;
-  if ( s.value( u"/Raster/useStandardDeviation"_s, false ).toBool() )
+  if ( settingsUseStandardDeviation->value() )
   {
     const QgsRasterBandStats stats = provider->bandStatistics( band, Qgis::RasterBandStatistic::Mean | Qgis::RasterBandStatistic::StdDev );
 
-    const double stdDevFactor = s.value( u"/Raster/defaultStandardDeviation"_s, 2.0 ).toDouble();
+    const double stdDevFactor = settingsDefaultStandardDeviation->value();
     const double diff = stdDevFactor * stats.stdDev;
     minValue = stats.mean - diff;
     maxValue = stats.mean + diff;

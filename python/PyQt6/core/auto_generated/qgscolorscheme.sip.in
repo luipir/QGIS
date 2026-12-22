@@ -10,6 +10,7 @@
 
 
 
+
 typedef QList< QPair< QColor, QString > > QgsNamedColorList;
 
 class QgsColorScheme
@@ -197,6 +198,7 @@ Sets whether a this scheme should be shown in color button menus.
              to hide from menus
 %End
 
+
   protected:
 
 
@@ -242,6 +244,7 @@ Returns the most recently used color.
 
 .. seealso:: :py:func:`addRecentColor`
 %End
+
 };
 
 class QgsCustomColorScheme : QgsColorScheme
@@ -271,6 +274,7 @@ dialog.
 
     virtual QgsCustomColorScheme *clone() const /Factory/;
 
+
 };
 
 class QgsProjectColorScheme : QgsColorScheme
@@ -284,7 +288,23 @@ project properties dialog.
 #include "qgscolorscheme.h"
 %End
   public:
-    QgsProjectColorScheme();
+ QgsProjectColorScheme() /Deprecated/;
+%Docstring
+Constructor for a project color scheme bound to the current
+:py:class:`QgsProject` :py:func:`~QgsProjectColorScheme.instance`.
+
+.. note::
+
+   Will be removed in QGIS 5.0. Use the constructor which requires an explicit project instead.
+%End
+
+    QgsProjectColorScheme( QgsProject *project );
+%Docstring
+Constructor for a project color scheme bound to the specified
+``project``.
+
+.. versionadded:: 4.4
+%End
 
     virtual QString schemeName() const;
 
@@ -299,6 +319,7 @@ project properties dialog.
 
 
     virtual QgsProjectColorScheme *clone() const /Factory/;
+
 
 };
 

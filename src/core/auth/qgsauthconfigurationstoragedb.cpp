@@ -22,6 +22,7 @@
 #include <QSqlDriver>
 #include <QSqlError>
 #include <QSqlQuery>
+#include <QSqlRecord>
 #include <QString>
 #include <QThread>
 #include <QUrlQuery>
@@ -72,7 +73,7 @@ QSqlDatabase QgsAuthConfigurationStorageDb::authDatabaseConnection() const
 
   QMutexLocker locker( &mMutex );
 
-  const QString connectionName = u"authentication.configs:0x%1"_s.arg( reinterpret_cast<quintptr>( QThread::currentThread() ), 2 * QT_POINTER_SIZE, 16, '0'_L1 );
+  const QString connectionName = u"authentication.configs.%1:0x%2"_s.arg( id() ).arg( reinterpret_cast<quintptr>( QThread::currentThread() ), 2 * QT_POINTER_SIZE, 16, '0'_L1 );
   QgsDebugMsgLevel( u"Using auth db connection name: %1 "_s.arg( connectionName ), 3 );
   if ( !QSqlDatabase::contains( connectionName ) )
   {
@@ -177,12 +178,18 @@ bool QgsAuthConfigurationStorageDb::authDbQuery( QSqlQuery *query, const QString
 
   auto boundQuery = []( const QSqlQuery *query ) -> QString {
     QString str = query->lastQuery();
+#if QT_VERSION >= QT_VERSION_CHECK( 6, 6, 0 )
     const QStringList keys = query->boundValueNames();
+#endif
     const QVariantList values = query->boundValues();
     QMap<QString, QVariant> boundValues;
-    for ( int i = 0; i < keys.count(); i++ )
+    for ( int i = 0; i < values.count(); i++ )
     {
+#if QT_VERSION >= QT_VERSION_CHECK( 6, 6, 0 )
       boundValues.insert( keys.at( i ), values.at( i ).toString() );
+#else
+      boundValues.insert( query->record().fieldName( i ), values.at( i ).toString() );
+#endif
     }
     QMapIterator<QString, QVariant> it = QMapIterator<QString, QVariant>( boundValues );
     while ( it.hasNext() )
@@ -1817,8 +1824,7 @@ void QgsAuthConfigurationStorageDb::checkCapabilities()
   }
 
   // Check if each table exist and set capabilities
-
-  static const QStringList existingTables = authDatabaseConnection().tables();
+  const QStringList existingTables = authDatabaseConnection().tables();
   QString schema { mConfiguration.value( u"schema"_s ).toString() };
   if ( !schema.isEmpty() )
   {

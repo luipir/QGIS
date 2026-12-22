@@ -20,6 +20,7 @@
 
 #include "qgis.h"
 #include "qgis_gui.h"
+#include "qgspropertycollection.h"
 
 #include <QCursor>
 #include <QGestureEvent>
@@ -123,35 +124,35 @@ class GUI_EXPORT QgsMapTool : public QObject
     ~QgsMapTool() override;
 
     //! Mouse move event for overriding. Default implementation does nothing.
-    virtual void canvasMoveEvent( QgsMapMouseEvent *e );
+    virtual void canvasMoveEvent( QgsMapMouseEvent *e SIP_DISALLOWNONE );
 
     //! Mouse double-click event for overriding. Default implementation does nothing.
-    virtual void canvasDoubleClickEvent( QgsMapMouseEvent *e );
+    virtual void canvasDoubleClickEvent( QgsMapMouseEvent *e SIP_DISALLOWNONE );
 
     //! Mouse press event for overriding. Default implementation does nothing.
-    virtual void canvasPressEvent( QgsMapMouseEvent *e );
+    virtual void canvasPressEvent( QgsMapMouseEvent *e SIP_DISALLOWNONE );
 
     //! Mouse release event for overriding. Default implementation does nothing.
-    virtual void canvasReleaseEvent( QgsMapMouseEvent *e );
+    virtual void canvasReleaseEvent( QgsMapMouseEvent *e SIP_DISALLOWNONE );
 
     //! Mouse wheel event for overriding. Default implementation does nothing.
-    virtual void wheelEvent( QWheelEvent *e );
+    virtual void wheelEvent( QWheelEvent *e SIP_DISALLOWNONE );
 
     //! Key event for overriding. Default implementation does nothing.
-    virtual void keyPressEvent( QKeyEvent *e );
+    virtual void keyPressEvent( QKeyEvent *e SIP_DISALLOWNONE );
 
     //! Key event for overriding. Default implementation does nothing.
-    virtual void keyReleaseEvent( QKeyEvent *e );
+    virtual void keyReleaseEvent( QKeyEvent *e SIP_DISALLOWNONE );
 
     //! gesture event for overriding. Default implementation does nothing.
-    virtual bool gestureEvent( QGestureEvent *e );
+    virtual bool gestureEvent( QGestureEvent *e SIP_DISALLOWNONE );
 
     /**
      * Tooltip event for overriding. Default implementation does nothing.
      * Returns whether the event was handled by the tool and should not be propagated further.
      * \since QGIS 3.22
      */
-    virtual bool canvasToolTipEvent( QHelpEvent *e );
+    virtual bool canvasToolTipEvent( QHelpEvent *e SIP_DISALLOWNONE );
 
     /**
      * Shortcut events coming from the application for overriding. The default
@@ -160,7 +161,7 @@ class GUI_EXPORT QgsMapTool : public QObject
      *
      * \since QGIS 4.0
      */
-    virtual bool shortcutEvent( QKeyEvent *e );
+    virtual bool shortcutEvent( QKeyEvent *e SIP_DISALLOWNONE );
 
     /**
      * Use this to associate a QAction to this maptool. Then when the setMapTool
@@ -285,6 +286,28 @@ class GUI_EXPORT QgsMapTool : public QObject
     //! Transforms a \a point from screen coordinates to map coordinates.
     QgsPointXY toMapCoordinates( QPoint point );
 
+    /**
+     * Property status used in method dealing with property
+     */
+    enum class PropertyStatus
+    {
+      Valid,                   //!< Property is valid
+      DoesNotExist,            //!< Property does not exist
+      CurrentExpressionInvalid //!< Property is an invalid expression
+    };
+
+    /**
+     * Returns data defined property column name for the \a propertyKey from \a properties associated to the \a layer
+     * \a status is updated with current property status
+     */
+    QString dataDefinedColumnName( int propertyKey, const QgsPropertyCollection &properties, const QgsVectorLayer *layer, PropertyStatus &status ) const;
+
+    /**
+     * Returns data defined property column index for the \a propertyKey from \a properties associated to the \a layer
+     */
+    int dataDefinedColumnIndex( int propertyKey, const QgsPropertyCollection &properties, const QgsVectorLayer *vlayer ) const;
+
+
   signals:
 
     /**
@@ -321,10 +344,6 @@ class GUI_EXPORT QgsMapTool : public QObject
      * \since QGIS 3.32
      */
     void reactivated();
-
-  private slots:
-    //! clear pointer when action is destroyed
-    void actionDestroyed();
 
   protected:
     //! Constructor takes a map canvas as a parameter.
@@ -386,7 +405,7 @@ class GUI_EXPORT QgsMapTool : public QObject
      * Optional pointer to an action that will be checked on map tool activation
      * and unchecked on map tool deactivation.
      */
-    QAction *mAction = nullptr;
+    QPointer<QAction> mAction;
 
     /**
      * Optional pointer to a button that will be checked on map tool activation

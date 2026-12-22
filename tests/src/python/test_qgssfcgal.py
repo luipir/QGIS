@@ -16,6 +16,7 @@ from math import pi
 from qgis.core import (
     Qgis,
     QgsConstWkbPtr,
+    QgsMatrix4x4,
     QgsPoint,
     QgsPolyhedralSurface,
     QgsSfcgalException,
@@ -234,6 +235,74 @@ class TestQgsSFCGAL(QgisTestCase):
 
         param = cube.primitiveParameter("size")
         self.assertEqual(param, 5.0)
+
+    @unittest.skipIf(
+        not Qgis.hasSfcgal() or Qgis.sfcgalVersionInt() < 30000, "SFCGAL 3.0 required"
+    )
+    def test_primitive_pyramid(self):
+        pyramid = QgsSfcgalGeometry.createPyramid(10, 20, 4)
+        self.assertEqual(pyramid.wkbType(), Qgis.WkbType.PolyhedralSurfaceZ)
+        self.assertEqual(pyramid.geometryType(), "pyramid")
+
+        params = pyramid.primitiveParameters()
+        self.assertEqual(len(params), 3)
+
+        self.assertEqual(params[0][0], "base_num_sides")
+        self.assertEqual(params[0][1], "int")
+
+        self.assertEqual(params[1][0], "height")
+        self.assertEqual(params[1][1], "double")
+
+        self.assertEqual(params[2][0], "base_side_length")
+        self.assertEqual(params[2][1], "double")
+
+        param = pyramid.primitiveParameter("base_side_length")
+        self.assertEqual(param, 10.0)
+
+        param = pyramid.primitiveParameter("height")
+        self.assertEqual(param, 20.0)
+
+        param = pyramid.primitiveParameter("base_num_sides")
+        self.assertEqual(param, 4)
+
+    @unittest.skipIf(
+        not Qgis.hasSfcgal() or Qgis.sfcgalVersionInt() < 20300, "SFCGAL 2.3 required"
+    )
+    def test_primitive_transformation(self):
+        cylinder = QgsSfcgalGeometry.createCylinder(5, 12, 16)
+        self.assertEqual(cylinder.wkbType(), Qgis.WkbType.PolyhedralSurfaceZ)
+        self.assertEqual(cylinder.geometryType(), "cylinder")
+
+        transform = cylinder.primitiveTransform()
+        self.assertEqual(transform, QgsMatrix4x4())
+
+        cylinderTranslated = cylinder.translate(QgsVector3D(5, 3, 2))
+        transform = cylinderTranslated.primitiveTransform()
+        self.assertEqual(
+            transform, QgsMatrix4x4(1, 0, 0, 5, 0, 1, 0, 3, 0, 0, 1, 2, 0, 0, 0, 1)
+        )
+
+    def test_geometry_n(self):
+        # Singular geometry
+        poly_wkt = (
+            "POLYGON Z ((0.0 0.0 1.0,1.0 0.0 1.0,1.0 1.0 1.0,0.0 1.0 1.0,0.0 0.0 1.0),"
+            "(0.2 0.2 1.0,0.2 0.8 1.0,0.8 0.8 1.0,0.8 0.2 1.0,0.2 0.2 1.0))"
+        )
+        polygon = QgsSfcgalGeometry.fromWkt(poly_wkt)
+        self.assertEqual(polygon.partCount(), 2)
+        self.assertEqual(polygon.geometryN(0).asWkt(1), poly_wkt)
+
+        with self.assertRaises(QgsSfcgalException):
+            polygon.geometryN(1)
+
+        # Geometry Collection
+        geom_collection_wkt = "MULTIPOINT Z ((3 4 5),(5 2 7))"
+        collection = QgsSfcgalGeometry.fromWkt(geom_collection_wkt)
+        self.assertEqual(collection.partCount(), 2)
+        self.assertEqual(collection.geometryN(0).asWkt(0), "POINT Z (3 4 5)")
+        self.assertEqual(collection.geometryN(1).asWkt(0), "POINT Z (5 2 7)")
+        with self.assertRaises(QgsSfcgalException):
+            collection.geometryN(2)
 
 
 if __name__ == "__main__":

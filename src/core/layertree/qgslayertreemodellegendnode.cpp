@@ -30,12 +30,14 @@
 #include "qgslayertreemodel.h"
 #include "qgslegendsettings.h"
 #include "qgsmarkersymbol.h"
+#include "qgspainting.h"
 #include "qgspointcloudlayer.h"
 #include "qgspointcloudrenderer.h"
 #include "qgsrasterlayer.h"
 #include "qgsrasterrenderer.h"
 #include "qgsrenderer.h"
-#include "qgssettings.h"
+#include "qgssettingsentryimpl.h"
+#include "qgssettingstree.h"
 #include "qgssymbollayerutils.h"
 #include "qgstextdocument.h"
 #include "qgstextdocumentmetrics.h"
@@ -339,6 +341,10 @@ void QgsLayerTreeModelLegendNode::toggleAllItems()
 
 double QgsSymbolLegendNode::MINIMUM_SIZE = -1.0;
 double QgsSymbolLegendNode::MAXIMUM_SIZE = -1.0;
+const QgsSettingsEntryDouble *QgsSymbolLegendNode::settingsLegendSymbolMinimumSize
+  = new QgsSettingsEntryDouble( u"symbol-minimum-size"_s, QgsSettingsTree::sTreeLayerTree, 0.5, u"Minimum size (in millimeters) at which symbols are rendered in the layer tree legend. Symbols smaller than this size are scaled up for readability."_s );
+const QgsSettingsEntryDouble *QgsSymbolLegendNode::settingsLegendSymbolMaximumSize
+  = new QgsSettingsEntryDouble( u"symbol-maximum-size"_s, QgsSettingsTree::sTreeLayerTree, 20.0, u"Maximum size (in millimeters) at which symbols are rendered in the layer tree legend. Symbols larger than this size are scaled down to fit."_s );
 
 QgsSymbolLegendNode::QgsSymbolLegendNode( QgsLayerTreeLayer *nodeLayer, const QgsLegendSymbolItem &item, QObject *parent )
   : QgsLayerTreeModelLegendNode( nodeLayer, parent )
@@ -351,9 +357,8 @@ QgsSymbolLegendNode::QgsSymbolLegendNode( QgsLayerTreeLayer *nodeLayer, const Qg
   {
     // it's FAR too expensive to construct a QgsSettings object for every symbol node, especially for complex
     // projects. So only read the valid size ranges once, and store them for subsequent use
-    const QgsSettings settings;
-    MINIMUM_SIZE = settings.value( "/qgis/legendsymbolMinimumSize", 0.5 ).toDouble();
-    MAXIMUM_SIZE = settings.value( "/qgis/legendsymbolMaximumSize", 20.0 ).toDouble();
+    MINIMUM_SIZE = settingsLegendSymbolMinimumSize->value();
+    MAXIMUM_SIZE = settingsLegendSymbolMaximumSize->value();
   }
 
   updateLabel();
@@ -373,9 +378,9 @@ QgsSymbolLegendNode::~QgsSymbolLegendNode() = default;
 Qt::ItemFlags QgsSymbolLegendNode::flags() const
 {
   if ( mItem.isCheckable() )
-    return Qt::ItemIsEnabled | Qt::ItemIsUserCheckable | Qt::ItemIsSelectable;
+    return Qt::ItemIsEnabled | Qt::ItemIsUserCheckable | Qt::ItemIsSelectable | Qt::ItemIsEditable;
   else
-    return Qt::ItemIsEnabled | Qt::ItemIsSelectable;
+    return Qt::ItemIsEnabled | Qt::ItemIsSelectable | Qt::ItemIsEditable;
 }
 
 
@@ -496,7 +501,7 @@ void QgsSymbolLegendNode::setSymbol( QgsSymbol *symbol )
   vlayer->triggerRepaint();
 }
 
-QgsRenderContext *QgsLayerTreeModelLegendNode::createTemporaryRenderContext() const
+std::unique_ptr<QgsRenderContext> QgsLayerTreeModelLegendNode::createTemporaryRenderContext() const
 {
   double scale = 0.0;
   double mupp = 0.0;
@@ -525,7 +530,7 @@ QgsRenderContext *QgsLayerTreeModelLegendNode::createTemporaryRenderContext() co
   expContext.appendScopes( QgsExpressionContextUtils::globalProjectLayerScopes( mLayerNode ? mLayerNode->layer() : nullptr ) );
   context->setExpressionContext( expContext );
 
-  return context.release();
+  return context;
 }
 
 void QgsLayerTreeModelLegendNode::checkAll( bool state )
@@ -641,17 +646,26 @@ QVariant QgsSymbolLegendNode::data( int role ) const
 
 bool QgsSymbolLegendNode::setData( const QVariant &value, int role )
 {
-  if ( role != Qt::CheckStateRole )
-    return false;
-
-  if ( !mItem.isCheckable() )
+  if ( role != Qt::EditRole && role != Qt::CheckStateRole )
     return false;
 
   QgsVectorLayer *vlayer = qobject_cast<QgsVectorLayer *>( mLayerNode->layer() );
-  if ( !vlayer || !vlayer->renderer() )
+  if ( !( vlayer && vlayer->renderer() ) )
     return false;
 
-  vlayer->renderer()->checkLegendSymbolItem( mItem.ruleKey(), value == Qt::Checked );
+  if ( role == Qt::EditRole )
+  {
+    const QString newLabel = value.toString();
+    setUserLabel( newLabel );
+    vlayer->renderer()->setLegendSymbolItemLabel( mItem.ruleKey(), newLabel );
+  }
+  else if ( role == Qt::CheckStateRole )
+  {
+    if ( !mItem.isCheckable() )
+      return false;
+
+    vlayer->renderer()->checkLegendSymbolItem( mItem.ruleKey(), value == Qt::Checked );
+  }
 
   if ( QgsProject *project = vlayer->project() )
     project->setDirty( true );
@@ -662,6 +676,11 @@ bool QgsSymbolLegendNode::setData( const QVariant &value, int role )
   vlayer->triggerRepaint();
 
   return true;
+}
+
+void QgsSymbolLegendNode::invalidateDisplayData()
+{
+  mPixmap = QPixmap();
 }
 
 QSizeF QgsSymbolLegendNode::drawSymbol( const QgsLegendSettings &settings, ItemContext *ctx, double itemHeight ) const
@@ -816,10 +835,9 @@ QSizeF QgsSymbolLegendNode::drawSymbol( const QgsLegendSettings &settings, ItemC
       const int maxBleed = static_cast< int >( std::ceil( QgsSymbolLayerUtils::estimateMaxSymbolBleed( s, *context ) ) );
       const QSize symbolSize( static_cast< int >( std::round( width * dotsPerMM ) ), static_cast<int >( std::round( height * dotsPerMM ) ) );
       const QSize maxSize( symbolSize.width() + maxBleed * 2, symbolSize.height() + maxBleed * 2 );
-      p->save();
+      QgsScopedQPainterState painterState( p );
       p->setClipRect( -maxBleed, -maxBleed, maxSize.width(), maxSize.height(), Qt::IntersectClip );
       s->drawPreviewIcon( p, symbolSize, context, false, nullptr, &patchShape, ctx->screenProperties );
-      p->restore();
     }
     else
     {
@@ -962,8 +980,8 @@ QString QgsSymbolLegendNode::evaluateLabel( const QgsExpressionContext &context,
   if ( vl )
   {
     QgsExpressionContext contextCopy = QgsExpressionContext( context );
-    QgsExpressionContextScope *symbolScope = createSymbolScope();
-    contextCopy.appendScope( symbolScope );
+    std::unique_ptr<QgsExpressionContextScope> symbolScope = createSymbolScope();
+    contextCopy.appendScope( std::move( symbolScope ) );
     contextCopy.appendScope( vl->createExpressionContextScope() );
 
     if ( label.isEmpty() )
@@ -988,11 +1006,11 @@ QString QgsSymbolLegendNode::evaluateLabel( const QgsExpressionContext &context,
   return mLabel;
 }
 
-QgsExpressionContextScope *QgsSymbolLegendNode::createSymbolScope() const
+std::unique_ptr<QgsExpressionContextScope> QgsSymbolLegendNode::createSymbolScope() const
 {
   QgsVectorLayer *vl = qobject_cast<QgsVectorLayer *>( mLayerNode->layer() );
 
-  QgsExpressionContextScope *scope = new QgsExpressionContextScope( tr( "Symbol scope" ) );
+  auto scope = std::make_unique<QgsExpressionContextScope>( tr( "Symbol scope" ) );
   scope->addVariable( QgsExpressionContextScope::StaticVariable( u"symbol_label"_s, symbolLabel().remove( "[%" ).remove( "%]" ), true ) );
   scope->addVariable( QgsExpressionContextScope::StaticVariable( u"symbol_id"_s, mItem.ruleKey(), true ) );
   if ( vl )
@@ -1509,6 +1527,11 @@ QVariant QgsDataDefinedSizeLegendNode::data( int role ) const
   return QVariant();
 }
 
+void QgsDataDefinedSizeLegendNode::invalidateDisplayData()
+{
+  mImage = QImage();
+}
+
 QgsLayerTreeModelLegendNode::ItemMetrics QgsDataDefinedSizeLegendNode::draw( const QgsLegendSettings &settings, QgsLayerTreeModelLegendNode::ItemContext &ctx )
 {
   // setup temporary render context if none specified
@@ -1537,9 +1560,9 @@ QgsLayerTreeModelLegendNode::ItemMetrics QgsDataDefinedSizeLegendNode::draw( con
     context = tempRenderContext.get();
   }
 
+  QgsScopedQPainterState painterState( context->painter() );
   if ( context->painter() )
   {
-    context->painter()->save();
     context->painter()->translate( ctx.columnLeft, ctx.top );
 
     // scale to pixels
@@ -1553,9 +1576,6 @@ QgsLayerTreeModelLegendNode::ItemMetrics QgsDataDefinedSizeLegendNode::draw( con
   QSizeF contentSize;
   double labelXOffset;
   ddsLegend.drawCollapsedLegend( *context, &contentSize, &labelXOffset );
-
-  if ( context->painter() )
-    context->painter()->restore();
 
   ItemMetrics im;
   im.symbolSize = QSizeF( ( contentSize.width() - labelXOffset ) / context->scaleFactor(), contentSize.height() / context->scaleFactor() );

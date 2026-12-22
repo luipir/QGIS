@@ -68,7 +68,7 @@ auxiliary layer should be saved to have a proper duplicated table.
 :param layer: The layer for which the clone is made
 %End
 
-    QgsVectorLayer *toSpatialLayer() const;
+    std::unique_ptr<QgsVectorLayer> toSpatialLayer() const;
 %Docstring
 An auxiliary layer is not spatial. This method returns a spatial
 representation of auxiliary data.
@@ -218,6 +218,24 @@ activates this property in settings.
 :return: The index of the auxiliary field or -1
 
 .. versionadded:: 3.20
+%End
+
+    static int createProperty( QgsSymbolLayer::Property propertyKey, QgsVectorLayer *layer, QgsSymbolLayer *symbolLayer, bool overwriteExisting = true );
+%Docstring
+Creates if necessary a new auxiliary field for a symbol layer 's
+property and activates this property in settings.
+
+:param propertyKey: The property to create
+:param layer: The vector layer
+:param symbolLayer: the symbol layer to create the property on
+:param overwriteExisting: controls whether an existing property should
+                          be completely overwritten or upgraded to a
+                          coalesce("new aux field", 'existing' ||
+                          'property' || 'expression') type property
+
+:return: The index of the auxiliary field or -1
+
+.. versionadded:: 4.2
 %End
 
     static QgsField createAuxiliaryField( const QgsPropertyDefinition &definition );

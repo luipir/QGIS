@@ -25,11 +25,10 @@
 #include "qgscoordinatetransform.h"
 #include "qgsdemterraintilegeometry_p.h"
 #include "qgseventtracing.h"
+#include "qgslayerstylewatcher.h"
 #include "qgsraycastingutils.h"
 #include "qgsterraingenerator.h"
 #include "qgsterraintexturegenerator_p.h"
-#include "qgsterraintextureimage_p.h"
-#include "qgsterraintileentity_p.h"
 
 #include <QString>
 #include <Qt3DCore/QTransform>
@@ -41,43 +40,23 @@ using namespace Qt::StringLiterals;
 
 ///@cond PRIVATE
 
-//! Factory for map update jobs
-class TerrainMapUpdateJobFactory : public QgsChunkQueueJobFactory
-{
-  public:
-    TerrainMapUpdateJobFactory( QgsTerrainTextureGenerator *textureGenerator )
-      : mTextureGenerator( textureGenerator )
-    {}
-
-    QgsChunkQueueJob *createJob( QgsChunkNode *chunk ) override { return new TerrainMapUpdateJob( mTextureGenerator, chunk ); }
-
-  private:
-    QgsTerrainTextureGenerator *mTextureGenerator = nullptr;
-};
-
-
-// -----------
-
-
 QgsTerrainEntity::QgsTerrainEntity( Qgs3DMapSettings *map, Qt3DCore::QNode *parent )
   : QgsChunkedEntity( map, map->terrainSettings()->maximumScreenError(), map->terrainGenerator(), false, std::numeric_limits<int>::max(), parent )
 {
   map->terrainGenerator()->setTerrain( this );
   mIsValid = map->terrainGenerator()->isValid();
 
+  mLayerWatcher = make_qobject_unique<QgsLayerStyleWatcher>( map );
+  connect( mLayerWatcher.get(), &QgsLayerStyleWatcher::styleChanged, this, &QgsTerrainEntity::invalidateMapImages );
+
   connect( map, &Qgs3DMapSettings::showTerrainBoundingBoxesChanged, this, &QgsTerrainEntity::onShowBoundingBoxesChanged );
   connect( map, &Qgs3DMapSettings::showTerrainTilesInfoChanged, this, &QgsTerrainEntity::invalidateMapImages );
   connect( map, &Qgs3DMapSettings::showLabelsChanged, this, &QgsTerrainEntity::invalidateMapImages );
-  connect( map, &Qgs3DMapSettings::layersChanged, this, &QgsTerrainEntity::onLayersChanged );
   connect( map, &Qgs3DMapSettings::backgroundColorChanged, this, &QgsTerrainEntity::invalidateMapImages );
   connect( map, &Qgs3DMapSettings::terrainMapThemeChanged, this, &QgsTerrainEntity::invalidateMapImages );
   connect( map, &Qgs3DMapSettings::terrainSettingsChanged, this, &QgsTerrainEntity::onTerrainElevationOffsetChanged );
 
-  connectToLayersRepaintRequest();
-
-  mTextureGenerator = new QgsTerrainTextureGenerator( *map );
-
-  mUpdateJobFactory = std::make_unique<TerrainMapUpdateJobFactory>( mTextureGenerator );
+  mTextureGenerator = std::make_unique<QgsTerrainTextureGenerator>( *map );
 
   mTerrainTransform = new Qt3DCore::QTransform;
   mTerrainTransform->setScale( 1.0f );
@@ -89,8 +68,6 @@ QgsTerrainEntity::~QgsTerrainEntity()
 {
   // cancel / wait for jobs
   cancelActiveJobs();
-
-  delete mTextureGenerator;
 }
 
 QList<QgsRayCastHit> QgsTerrainEntity::rayIntersection( const QgsRay3D &ray, const QgsRayCastContext &context ) const
@@ -108,7 +85,7 @@ QList<QgsRayCastHit> QgsTerrainEntity::rayIntersection( const QgsRay3D &ray, con
         break; // the ray is parallel to the flat terrain
 
       const float dist = static_cast<float>( mMapSettings->terrainSettings()->elevationOffset() - ray.origin().z() - mMapSettings->origin().z() ) / ray.direction().z();
-      const QVector3D terrainPlanePoint = ray.origin() + ray.direction() * dist;
+      const QVector3D terrainPlanePoint = ray.point( dist );
       const QgsVector3D mapCoords = Qgs3DUtils::worldToMapCoordinates( terrainPlanePoint, mMapSettings->origin() );
       if ( mMapSettings->extent().contains( mapCoords.x(), mapCoords.y() ) )
       {
@@ -165,9 +142,8 @@ QList<QgsRayCastHit> QgsTerrainEntity::rayIntersection( const QgsRay3D &ray, con
 
 void QgsTerrainEntity::onShowBoundingBoxesChanged()
 {
-  setShowBoundingBoxes( mMapSettings->showTerrainBoundingBoxes() );
+  setShowBoundingBoxes( mMapSettings->debugFlags().testFlag( Qgis::Map3DDebugFlag::ShowTerrainBoundingBoxes ) );
 }
-
 
 void QgsTerrainEntity::invalidateMapImages()
 {
@@ -175,7 +151,7 @@ void QgsTerrainEntity::invalidateMapImages()
 
   // handle active nodes
 
-  updateNodes( mActiveNodes, mUpdateJobFactory.get() );
+  updateNodes( mActiveNodes );
 
   // handle inactive nodes afterwards
 
@@ -190,30 +166,9 @@ void QgsTerrainEntity::invalidateMapImages()
     inactiveNodes << node;
   }
 
-  updateNodes( inactiveNodes, mUpdateJobFactory.get() );
+  updateNodes( inactiveNodes );
 
   setNeedsUpdate( true );
-}
-
-void QgsTerrainEntity::onLayersChanged()
-{
-  connectToLayersRepaintRequest();
-  invalidateMapImages();
-}
-
-void QgsTerrainEntity::connectToLayersRepaintRequest()
-{
-  for ( QgsMapLayer *layer : std::as_const( mLayers ) )
-  {
-    disconnect( layer, &QgsMapLayer::repaintRequested, this, &QgsTerrainEntity::invalidateMapImages );
-  }
-
-  mLayers = mMapSettings->layers();
-
-  for ( QgsMapLayer *layer : std::as_const( mLayers ) )
-  {
-    connect( layer, &QgsMapLayer::repaintRequested, this, &QgsTerrainEntity::invalidateMapImages );
-  }
 }
 
 void QgsTerrainEntity::onTerrainElevationOffsetChanged()
@@ -225,42 +180,6 @@ void QgsTerrainEntity::onTerrainElevationOffsetChanged()
 float QgsTerrainEntity::terrainElevationOffset() const
 {
   return mMapSettings->terrainSettings()->elevationOffset();
-}
-
-
-// -----------
-
-
-TerrainMapUpdateJob::TerrainMapUpdateJob( QgsTerrainTextureGenerator *textureGenerator, QgsChunkNode *node )
-  : QgsChunkQueueJob( node )
-  , mTextureGenerator( textureGenerator )
-{}
-
-void TerrainMapUpdateJob::start()
-{
-  QgsChunkNode *node = chunk();
-
-  QgsTerrainTileEntity *entity = qobject_cast<QgsTerrainTileEntity *>( node->entity() );
-  connect( mTextureGenerator, &QgsTerrainTextureGenerator::tileReady, this, &TerrainMapUpdateJob::onTileReady );
-  mJobId = mTextureGenerator->render( entity->textureImage()->imageExtent(), node->tileId(), entity->textureImage()->imageDebugText() );
-}
-
-void TerrainMapUpdateJob::cancel()
-{
-  if ( mJobId != -1 )
-    mTextureGenerator->cancelJob( mJobId );
-}
-
-
-void TerrainMapUpdateJob::onTileReady( int jobId, const QImage &image )
-{
-  if ( mJobId == jobId )
-  {
-    QgsTerrainTileEntity *entity = qobject_cast<QgsTerrainTileEntity *>( mNode->entity() );
-    entity->textureImage()->setImage( image );
-    mJobId = -1;
-    emit finished();
-  }
 }
 
 /// @endcond

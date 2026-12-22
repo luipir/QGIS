@@ -103,6 +103,8 @@ class CORE_EXPORT QgsProcessingModelChildAlgorithmResult
     QString mHtmlLog;
 };
 
+Q_DECLARE_METATYPE( QgsProcessingModelChildAlgorithmResult );
+
 /**
  * \ingroup core
  * \brief Encapsulates the results of running a Processing model.
@@ -175,12 +177,37 @@ class CORE_EXPORT QgsProcessingModelResult
      */
     QSet< QString > executedChildIds() const { return mExecutedChildren; }
 
+    /**
+     * Returns a list of outputs (by layer ID or source) which were created as intermediate
+     * outputs between model steps.
+     *
+     * This excludes outputs which are final outputs from the model, or outputs which are explicitly
+     * set in the model to store.
+     *
+     * \see addIntermediateOutput()
+     * \since QGIS 4.6
+     */
+    QStringList intermediateOutputs() const { return mIntermediateOutputs; }
+
+    /**
+     * Adds an \a output (by layer ID or source) which was created as intermediate
+     * outputs between model steps.
+     *
+     * This excludes outputs which are final outputs from the model, or outputs which are explicitly
+     * set in the model to store.
+     *
+     * \see intermediateOutputs()
+     * \since QGIS 4.6
+     */
+    void addIntermediateOutput( const QString &output ) { mIntermediateOutputs.append( output ); }
+
   private:
     QMap< QString, QgsProcessingModelChildAlgorithmResult > mChildResults;
 
     QSet< QString > mExecutedChildren;
     QVariantMap mRawChildInputs;
     QVariantMap mRawChildOutputs;
+    QStringList mIntermediateOutputs;
 };
 
 

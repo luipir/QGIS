@@ -17,7 +17,7 @@
 
 #include <memory>
 
-#include "qgs3dmapcanvas.h"
+#include "qgs3dmapcanvaswidget.h"
 #include "qgs3dmapscene.h"
 #include "qgs3dmeasuredialog.h"
 #include "qgs3dutils.h"
@@ -39,11 +39,11 @@
 
 using namespace Qt::StringLiterals;
 
-Qgs3DMapToolMeasureLine::Qgs3DMapToolMeasureLine( Qgs3DMapCanvas *canvas )
-  : Qgs3DMapTool( canvas )
+Qgs3DMapToolMeasureLine::Qgs3DMapToolMeasureLine( Qgs3DMapCanvasWidget *canvasWidget )
+  : Qgs3DMapTool( canvasWidget->mapCanvas3D() )
 {
   // Dialog
-  mDialog = std::make_unique<Qgs3DMeasureDialog>( this );
+  mDialog = make_qobject_unique<Qgs3DMeasureDialog>( this, canvasWidget );
   mDialog->setWindowFlags( mDialog->windowFlags() | Qt::Tool );
   mDialog->restorePosition();
 }
@@ -52,7 +52,7 @@ Qgs3DMapToolMeasureLine::~Qgs3DMapToolMeasureLine() = default;
 
 void Qgs3DMapToolMeasureLine::activate()
 {
-  mRubberBand = std::make_unique<QgsRubberBand3D>( *mCanvas->mapSettings(), mCanvas->engine(), mCanvas->engine()->frameGraph()->rubberBandsRootEntity() );
+  mRubberBand = std::make_unique<QgsRubberBand3D>( mCanvas->scene() );
 
   restart();
   updateSettings();
@@ -60,6 +60,8 @@ void Qgs3DMapToolMeasureLine::activate()
   // Show dialog
   mDialog->updateSettings();
   mDialog->show();
+
+  Qgs3DMapTool::activate();
 }
 
 void Qgs3DMapToolMeasureLine::deactivate()
@@ -68,6 +70,8 @@ void Qgs3DMapToolMeasureLine::deactivate()
 
   // Hide dialog
   mDialog->hide();
+
+  Qgs3DMapTool::deactivate();
 }
 
 QCursor Qgs3DMapToolMeasureLine::cursor() const
@@ -147,8 +151,11 @@ void Qgs3DMapToolMeasureLine::restart()
   mDone = false;
   mDialog->resetTable();
 
-  mRubberBand->reset();
-  mRubberBand->setHideLastMarker( true );
+  if ( mRubberBand )
+  {
+    mRubberBand->reset();
+    mRubberBand->setHideLastMarker( true );
+  }
 }
 
 void Qgs3DMapToolMeasureLine::undo()

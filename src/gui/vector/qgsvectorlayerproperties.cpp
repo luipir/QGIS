@@ -47,6 +47,7 @@
 #include "qgsmaptip.h"
 #include "qgsmaskingwidget.h"
 #include "qgsmessagebar.h"
+#include "qgsmessagebaritem.h"
 #include "qgsmetadatawidget.h"
 #include "qgsnative.h"
 #include "qgsnewauxiliaryfielddialog.h"
@@ -1501,15 +1502,35 @@ void QgsVectorLayerProperties::addWmsDimensionInfoToTreeWidget( const QgsMapLaye
 
   QTreeWidgetItem *childWmsDimensionDefaultValue = new QTreeWidgetItem();
   childWmsDimensionDefaultValue->setText( 0, tr( "Default display" ) );
-  childWmsDimensionDefaultValue->setText( 1, QgsMapLayerServerProperties::wmsDimensionDefaultDisplayLabels().value( wmsDim.defaultDisplayType ) );
+  childWmsDimensionDefaultValue->setText( 1, QgsMapLayerServerProperties::wmsDimensionDefaultDisplayDescriptions().value( wmsDim.defaultDisplayType ) );
   childWmsDimensionDefaultValue->setFlags( Qt::ItemIsEnabled );
   wmsDimensionItem->addChild( childWmsDimensionDefaultValue );
 
   QTreeWidgetItem *childWmsDimensionRefValue = new QTreeWidgetItem();
   childWmsDimensionRefValue->setText( 0, tr( "Reference value" ) );
-  childWmsDimensionRefValue->setText( 1, wmsDim.referenceValue.toString() );
+  childWmsDimensionRefValue->setText( 1, wmsDim.referenceValue().toString() );
   childWmsDimensionRefValue->setFlags( Qt::ItemIsEnabled );
   wmsDimensionItem->addChild( childWmsDimensionRefValue );
+
+  QTreeWidgetItem *childWmsDimensionUseInterval = new QTreeWidgetItem();
+  childWmsDimensionUseInterval->setText( 0, tr( "Use interval" ) );
+  childWmsDimensionUseInterval->setText( 1, wmsDim.useInterval ? tr( "true" ) : tr( "false" ) );
+  childWmsDimensionUseInterval->setFlags( Qt::ItemIsEnabled );
+  wmsDimensionItem->addChild( childWmsDimensionUseInterval );
+
+  QTreeWidgetItem *childWmsDimensionResolutionType = new QTreeWidgetItem();
+  childWmsDimensionResolutionType->setText( 0, tr( "Resolution type" ) );
+  childWmsDimensionResolutionType->setText( 1, wmsDim.resolutionTypeToString( wmsDim.resolutionType ) );
+  childWmsDimensionResolutionType->setFlags( Qt::ItemIsEnabled );
+  wmsDimensionItem->addChild( childWmsDimensionResolutionType );
+
+  QTreeWidgetItem *childWmsDimensionCustomResolution = new QTreeWidgetItem();
+  childWmsDimensionCustomResolution->setText( 0, tr( "Custom resolution" ) );
+  childWmsDimensionCustomResolution->setText( 1, wmsDim.customResolution );
+  bool resolutionOk = false;
+  childWmsDimensionCustomResolution->setToolTip( 1, wmsDim.resolutionDisplayString( resolutionOk ) );
+  childWmsDimensionCustomResolution->setFlags( Qt::ItemIsEnabled );
+  wmsDimensionItem->addChild( childWmsDimensionCustomResolution );
 
   if ( insertIndex >= 0 )
     mWmsDimensionsTreeWidget->insertTopLevelItem( insertIndex, wmsDimensionItem );
@@ -1603,7 +1624,7 @@ void QgsVectorLayerProperties::optionsStackedWidget_CurrentChanged( int index )
     // Refresh actions in Available Widgets panel
     if ( mActionDialog )
     {
-      mAttributesFormPropertiesDialog->initAvailableWidgetsActions( mActionDialog->actions() );
+      mAttributesFormPropertiesDialog->refreshAvailableWidgetsActions( mActionDialog->actions() );
     }
   }
 
@@ -1881,6 +1902,7 @@ void QgsVectorLayerProperties::initMapTipPreview()
   mMapTipPreview = new QgsWebView( mMapTipPreviewContainer );
   mMapTipPreviewLayout->addWidget( mMapTipPreview );
 
+  mMapTipPreview->setOpenExternalLinks( true );
   mMapTipPreview->page()->settings()->setAttribute( QWebSettings::DeveloperExtrasEnabled, true );
   mMapTipPreview->page()->settings()->setAttribute( QWebSettings::JavascriptEnabled, true );
   mMapTipPreview->page()->settings()->setAttribute( QWebSettings::LocalStorageEnabled, true );

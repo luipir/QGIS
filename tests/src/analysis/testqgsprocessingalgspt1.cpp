@@ -28,6 +28,7 @@
 #include "qgsfillsymbol.h"
 #include "qgsfontutils.h"
 #include "qgsgdalutils.h"
+#include "qgsgeometryfactory.h"
 #include "qgslayoutitemmap.h"
 #include "qgslayoutitemscalebar.h"
 #include "qgslayoutmanager.h"
@@ -88,6 +89,7 @@ class TestQgsProcessingAlgsPt1 : public QgsTest
     void saveFeaturesAlg();
     void packageAlg();
     void rasterLayerProperties();
+    void modelerRasterCalculatorCreationOptions();
     void exportToSpreadsheetXlsx();
     void exportToSpreadsheetOds();
     void exportToSpreadsheetOptions();
@@ -161,6 +163,8 @@ class TestQgsProcessingAlgsPt1 : public QgsTest
     void renameField();
 
     void compareDatasets();
+    void compareDatasetsUniqueId();
+    void compareDatasetsWithoutGeometry();
     void shapefileEncoding();
     void setLayerEncoding();
 
@@ -523,6 +527,37 @@ void TestQgsProcessingAlgsPt1::rasterLayerProperties()
   QCOMPARE( results.value( u"BAND_COUNT"_s ).toInt(), 1 );
   QCOMPARE( results.value( u"HAS_NODATA_VALUE"_s ).toInt(), 1 );
   QCOMPARE( results.value( u"NODATA_VALUE"_s ).toInt(), -9999 );
+}
+
+void TestQgsProcessingAlgsPt1::modelerRasterCalculatorCreationOptions()
+{
+  std::unique_ptr<QgsProcessingAlgorithm> alg( QgsApplication::processingRegistry()->createAlgorithmById( u"native:modelerrastercalc"_s ) );
+  QVERIFY( alg );
+
+  const QString inputFilename = QStringLiteral( TEST_DATA_DIR ) + u"/raster/band1_int16_noct_epsg4326.tif"_s;
+  const QTemporaryDir tempDir;
+  const QString outputFilename = tempDir.filePath( u"modeler_raster_calculator.tif"_s );
+
+  QVariantMap parameters;
+  parameters.insert( u"LAYERS"_s, QStringList( { inputFilename } ) );
+  parameters.insert( u"EXPRESSION"_s, u"\"A@1\""_s );
+  parameters.insert( u"CREATION_OPTIONS"_s, u"TILED=YES|BLOCKXSIZE=16|BLOCKYSIZE=16"_s );
+  parameters.insert( u"OUTPUT"_s, outputFilename );
+
+  QgsProcessingContext context;
+  QgsProcessingFeedback feedback;
+  bool ok = false;
+  alg->run( parameters, context, &feedback, &ok );
+  QVERIFY( ok );
+
+  gdal::dataset_unique_ptr dataset( GDALOpen( outputFilename.toUtf8().constData(), GA_ReadOnly ) );
+  QVERIFY( dataset );
+
+  int blockWidth = 0;
+  int blockHeight = 0;
+  GDALGetBlockSize( GDALGetRasterBand( dataset.get(), 1 ), &blockWidth, &blockHeight );
+  QCOMPARE( blockWidth, 16 );
+  QCOMPARE( blockHeight, 16 );
 }
 
 void TestQgsProcessingAlgsPt1::exportToSpreadsheetXlsx()
@@ -1155,7 +1190,7 @@ void TestQgsProcessingAlgsPt1::categorizeByStyle()
   QVERIFY( catRenderer->categories().at( catRenderer->categoryIndexForValue( u"b"_s ) ).symbol()->color().name() != "#00ff00"_L1 );
   QVERIFY( catRenderer->categories().at( catRenderer->categoryIndexForValue( u"c "_s ) ).symbol()->color().name() != "#0000ff"_L1 );
   // reset renderer
-  layer->setRenderer( new QgsSingleSymbolRenderer( QgsSymbol::defaultSymbol( Qgis::GeometryType::Point ) ) );
+  layer->setRenderer( new QgsSingleSymbolRenderer( QgsSymbol::defaultSymbol( Qgis::GeometryType::Point ).release() ) );
 
   // case insensitive
   parameters.insert( u"CASE_SENSITIVE"_s, false );
@@ -1176,7 +1211,7 @@ void TestQgsProcessingAlgsPt1::categorizeByStyle()
   QCOMPARE( catRenderer->categories().at( catRenderer->categoryIndexForValue( u"b"_s ) ).symbol()->color().name(), u"#00ff00"_s );
   QVERIFY( catRenderer->categories().at( catRenderer->categoryIndexForValue( u"c "_s ) ).symbol()->color().name() != "#0000ff"_L1 );
   // reset renderer
-  layer->setRenderer( new QgsSingleSymbolRenderer( QgsSymbol::defaultSymbol( Qgis::GeometryType::Point ) ) );
+  layer->setRenderer( new QgsSingleSymbolRenderer( QgsSymbol::defaultSymbol( Qgis::GeometryType::Point ).release() ) );
 
   // tolerant
   parameters.insert( u"CASE_SENSITIVE"_s, true );
@@ -1199,7 +1234,7 @@ void TestQgsProcessingAlgsPt1::categorizeByStyle()
   QVERIFY( catRenderer->categories().at( catRenderer->categoryIndexForValue( u"b"_s ) ).symbol()->color().name() != "#00ff00"_L1 );
   QCOMPARE( catRenderer->categories().at( catRenderer->categoryIndexForValue( u"c "_s ) ).symbol()->color().name(), u"#0000ff"_s );
   // reset renderer
-  layer->setRenderer( new QgsSingleSymbolRenderer( QgsSymbol::defaultSymbol( Qgis::GeometryType::Point ) ) );
+  layer->setRenderer( new QgsSingleSymbolRenderer( QgsSymbol::defaultSymbol( Qgis::GeometryType::Point ).release() ) );
 
   // no optional sinks
   parameters.insert( u"CASE_SENSITIVE"_s, false );
@@ -4403,14 +4438,14 @@ void TestQgsProcessingAlgsPt1::styleFromProject()
   QgsVectorLayer *vl2 = new QgsVectorLayer( u"Point?crs=epsg:4326&field=pk:int&field=col1:string"_s, u"vl2"_s, u"memory"_s );
   QVERIFY( vl2->isValid() );
   p.addMapLayer( vl2 );
-  QgsSymbol *s1 = QgsSymbol::defaultSymbol( Qgis::GeometryType::Point );
+  std::unique_ptr<QgsSymbol> s1 = QgsSymbol::defaultSymbol( Qgis::GeometryType::Point );
   s1->setColor( QColor( 0, 255, 0 ) );
-  QgsSymbol *s2 = QgsSymbol::defaultSymbol( Qgis::GeometryType::Point );
+  std::unique_ptr<QgsSymbol> s2 = QgsSymbol::defaultSymbol( Qgis::GeometryType::Point );
   s2->setColor( QColor( 0, 255, 255 ) );
   QgsRuleBasedRenderer::Rule *rootRule = new QgsRuleBasedRenderer::Rule( nullptr );
-  QgsRuleBasedRenderer::Rule *rule2 = new QgsRuleBasedRenderer::Rule( s1, 0, 0, u"fld >= 5 and fld <= 20"_s );
+  QgsRuleBasedRenderer::Rule *rule2 = new QgsRuleBasedRenderer::Rule( s1.release(), 0, 0, u"fld >= 5 and fld <= 20"_s );
   rootRule->appendChild( rule2 );
-  QgsRuleBasedRenderer::Rule *rule3 = new QgsRuleBasedRenderer::Rule( s2, 0, 0, u"fld <= 10"_s );
+  QgsRuleBasedRenderer::Rule *rule3 = new QgsRuleBasedRenderer::Rule( s2.release(), 0, 0, u"fld <= 10"_s );
   rule2->appendChild( rule3 );
   vl2->setRenderer( new QgsRuleBasedRenderer( rootRule ) );
   // labeling
@@ -4443,12 +4478,12 @@ void TestQgsProcessingAlgsPt1::styleFromProject()
 
   // with annotations
   QgsTextAnnotation *annotation = new QgsTextAnnotation();
-  QgsSymbol *a1 = QgsSymbol::defaultSymbol( Qgis::GeometryType::Point );
+  std::unique_ptr<QgsSymbol> a1 = QgsSymbol::defaultSymbol( Qgis::GeometryType::Point );
   a1->setColor( QColor( 0, 200, 0 ) );
-  annotation->setMarkerSymbol( static_cast<QgsMarkerSymbol *>( a1 ) );
-  QgsSymbol *a2 = QgsSymbol::defaultSymbol( Qgis::GeometryType::Polygon );
+  annotation->setMarkerSymbol( static_cast<QgsMarkerSymbol *>( a1.release() ) );
+  std::unique_ptr<QgsSymbol> a2 = QgsSymbol::defaultSymbol( Qgis::GeometryType::Polygon );
   a2->setColor( QColor( 200, 200, 0 ) );
-  annotation->setFillSymbol( static_cast<QgsFillSymbol *>( a2 ) );
+  annotation->setFillSymbol( static_cast<QgsFillSymbol *>( a2.release() ) );
   p.annotationManager()->addAnnotation( annotation );
 
   // ok, run alg
@@ -4520,10 +4555,10 @@ void TestQgsProcessingAlgsPt1::combineStyles()
   s1.addSymbol( u"sym1"_s, markerSymbol, true );
   s1.tagSymbol( QgsStyle::SymbolEntity, u"sym1"_s, QStringList() << u"t1"_s << u"t2"_s );
 
-  QgsSymbol *sym1 = QgsSymbol::defaultSymbol( Qgis::GeometryType::Point );
-  s2.addSymbol( u"sym2"_s, sym1, true );
-  QgsSymbol *sym2 = QgsSymbol::defaultSymbol( Qgis::GeometryType::Point );
-  s2.addSymbol( u"sym1"_s, sym2, true );
+  std::unique_ptr<QgsSymbol> sym1 = QgsSymbol::defaultSymbol( Qgis::GeometryType::Point );
+  s2.addSymbol( u"sym2"_s, sym1.release(), true );
+  std::unique_ptr<QgsSymbol> sym2 = QgsSymbol::defaultSymbol( Qgis::GeometryType::Point );
+  s2.addSymbol( u"sym1"_s, sym2.release(), true );
 
   QgsPalLayerSettings settings;
   settings.fieldName = u"Class"_s;
@@ -5009,6 +5044,260 @@ void TestQgsProcessingAlgsPt1::compareDatasets()
   QCOMPARE( results.value( u"UNCHANGED_COUNT"_s ).toLongLong(), 4LL );
   QCOMPARE( results.value( u"ADDED_COUNT"_s ).toLongLong(), 2LL );
   QCOMPARE( results.value( u"DELETED_COUNT"_s ).toLongLong(), 1LL );
+
+  // empty geometry comparisons
+  auto emptyGeom = QgsGeometryFactory::geomFromWkbType( originalLayer->wkbType() );
+  f.setAttributes( QgsAttributes() << 7 << u"g1"_s << u"a1"_s );
+  f.setGeometry( std::move( emptyGeom ) );
+  originalLayer->dataProvider()->addFeature( f );
+  results = alg->run( parameters, *context, &feedback, &ok );
+  QVERIFY( ok );
+  QCOMPARE( results.value( u"UNCHANGED_COUNT"_s ).toLongLong(), 4LL );
+  QCOMPARE( results.value( u"ADDED_COUNT"_s ).toLongLong(), 2LL );
+  QCOMPARE( results.value( u"DELETED_COUNT"_s ).toLongLong(), 2LL );
+
+  f.setAttributes( QgsAttributes() << 7 << u"g1"_s << u"c1"_s );
+  originalLayer->dataProvider()->addFeature( f );
+  results = alg->run( parameters, *context, &feedback, &ok );
+  QVERIFY( ok );
+  QCOMPARE( results.value( u"UNCHANGED_COUNT"_s ).toLongLong(), 4LL );
+  QCOMPARE( results.value( u"ADDED_COUNT"_s ).toLongLong(), 2LL );
+  QCOMPARE( results.value( u"DELETED_COUNT"_s ).toLongLong(), 3LL );
+
+  f.setAttributes( QgsAttributes() << 7 << u"g1"_s << u"a1"_s );
+  revisedLayer->dataProvider()->addFeature( f );
+  results = alg->run( parameters, *context, &feedback, &ok );
+  QVERIFY( ok );
+  QCOMPARE( results.value( u"UNCHANGED_COUNT"_s ).toLongLong(), 5LL );
+  QCOMPARE( results.value( u"ADDED_COUNT"_s ).toLongLong(), 2LL );
+  QCOMPARE( results.value( u"DELETED_COUNT"_s ).toLongLong(), 2LL );
+
+  // check EMPTY geometry in output layer
+  QgsFeatureIterator featIt = qobject_cast<QgsVectorLayer *>( context->getMapLayer( results.value( u"UNCHANGED"_s ).toString() ) )->getFeatures( u"pk = 7"_s );
+  QgsFeature outputFeat;
+  QVERIFY( featIt.nextFeature( outputFeat ) );
+  QVERIFY( outputFeat.isValid() );
+  QVERIFY( outputFeat.geometry().isEmpty() && !outputFeat.geometry().isNull() );
+
+  // the changed output is never populated without a unique ID
+  parameters.insert( u"CHANGED"_s, QgsProcessing::TEMPORARY_OUTPUT );
+  results = alg->run( parameters, *context, &feedback, &ok );
+  QVERIFY( ok );
+  QCOMPARE( results.value( u"CHANGED_COUNT"_s ).toLongLong(), 0LL );
+  QCOMPARE( qobject_cast<QgsVectorLayer *>( context->getMapLayer( results.value( u"CHANGED"_s ).toString() ) )->featureCount(), 0L );
+}
+
+void TestQgsProcessingAlgsPt1::compareDatasetsUniqueId()
+{
+  QgsProject p;
+  QgsVectorLayer *originalLayer = new QgsVectorLayer( u"LineString?crs=epsg:4326&field=pk:int&field=col1:string&field=num:int"_s, u"original"_s, u"memory"_s );
+  QVERIFY( originalLayer->isValid() );
+  p.addMapLayer( originalLayer );
+  // 64 bit integer fields in the revised layer, which must still match the 32 bit integer fields from the original layer
+  QgsVectorLayer *revisedLayer = new QgsVectorLayer( u"LineString?crs=epsg:4326&field=pk:long&field=col1:string&field=num:long"_s, u"revised"_s, u"memory"_s );
+  QVERIFY( revisedLayer->isValid() );
+  p.addMapLayer( revisedLayer );
+  QgsVectorLayer *noIdLayer = new QgsVectorLayer( u"LineString?crs=epsg:4326&field=id:int&field=col1:string&field=num:int"_s, u"noid"_s, u"memory"_s );
+  QVERIFY( noIdLayer->isValid() );
+  p.addMapLayer( noIdLayer );
+
+  QgsFeature f;
+  // unchanged
+  f.setAttributes( QgsAttributes() << 1 << u"a"_s << 10 );
+  f.setGeometry( QgsGeometry::fromWkt( u"LineString (0 0, 10 0)"_s ) );
+  originalLayer->dataProvider()->addFeature( f );
+  f.setAttributes( QgsAttributes() << 1LL << u"a"_s << 10LL );
+  revisedLayer->dataProvider()->addFeature( f );
+  // attribute changed
+  f.setAttributes( QgsAttributes() << 2 << u"b"_s << 20 );
+  f.setGeometry( QgsGeometry::fromWkt( u"LineString (0 1, 10 1)"_s ) );
+  originalLayer->dataProvider()->addFeature( f );
+  f.setAttributes( QgsAttributes() << 2LL << u"b2"_s << 20LL );
+  revisedLayer->dataProvider()->addFeature( f );
+  // geometry changed
+  f.setAttributes( QgsAttributes() << 3 << u"c"_s << 30 );
+  f.setGeometry( QgsGeometry::fromWkt( u"LineString (0 2, 10 2)"_s ) );
+  originalLayer->dataProvider()->addFeature( f );
+  f.setAttributes( QgsAttributes() << 3LL << u"c"_s << 30LL );
+  f.setGeometry( QgsGeometry::fromWkt( u"LineString (0 2, 11 2)"_s ) );
+  revisedLayer->dataProvider()->addFeature( f );
+  // deleted
+  f.setAttributes( QgsAttributes() << 4 << u"d"_s << 40 );
+  f.setGeometry( QgsGeometry::fromWkt( u"LineString (0 3, 10 3)"_s ) );
+  originalLayer->dataProvider()->addFeature( f );
+  // added
+  f.setAttributes( QgsAttributes() << 5LL << u"e"_s << 50LL );
+  f.setGeometry( QgsGeometry::fromWkt( u"LineString (0 4, 10 4)"_s ) );
+  revisedLayer->dataProvider()->addFeature( f );
+
+  std::unique_ptr<QgsProcessingAlgorithm> alg( QgsApplication::processingRegistry()->createAlgorithmById( u"native:detectvectorchanges"_s ) );
+  QVERIFY( alg != nullptr );
+
+  QVariantMap parameters;
+  parameters.insert( u"ORIGINAL"_s, QVariant::fromValue( originalLayer ) );
+  parameters.insert( u"REVISED"_s, QVariant::fromValue( noIdLayer ) );
+  parameters.insert( u"UNIQUE_ID"_s, u"pk"_s );
+  parameters.insert( u"COMPARE_ATTRIBUTES"_s, u"pk;col1;num"_s );
+  parameters.insert( u"UNCHANGED"_s, QgsProcessing::TEMPORARY_OUTPUT );
+  parameters.insert( u"ADDED"_s, QgsProcessing::TEMPORARY_OUTPUT );
+  parameters.insert( u"DELETED"_s, QgsProcessing::TEMPORARY_OUTPUT );
+  parameters.insert( u"CHANGED"_s, QgsProcessing::TEMPORARY_OUTPUT );
+
+  bool ok = false;
+  QgsProcessingFeedback feedback;
+  auto context = std::make_unique<QgsProcessingContext>();
+
+  // fail if unique ID field missing
+  QVariantMap results = alg->run( parameters, *context, &feedback, &ok );
+  QVERIFY( !ok );
+
+  parameters.insert( u"REVISED"_s, QVariant::fromValue( revisedLayer ) );
+  results = alg->run( parameters, *context, &feedback, &ok );
+  QVERIFY( ok );
+  QCOMPARE( results.value( u"UNCHANGED_COUNT"_s ).toLongLong(), 1LL );
+  QCOMPARE( results.value( u"ADDED_COUNT"_s ).toLongLong(), 1LL );
+  QCOMPARE( results.value( u"DELETED_COUNT"_s ).toLongLong(), 1LL );
+  QCOMPARE( results.value( u"CHANGED_COUNT"_s ).toLongLong(), 2LL );
+
+  const auto outputIds = [&context, &results]( const QString &output ) {
+    QList<long long> ids;
+    QgsFeatureIterator it = qobject_cast<QgsVectorLayer *>( context->getMapLayer( results.value( output ).toString() ) )->getFeatures();
+    QgsFeature feature;
+    while ( it.nextFeature( feature ) )
+      ids << feature.attribute( u"pk"_s ).toLongLong();
+    std::sort( ids.begin(), ids.end() );
+    return ids;
+  };
+  QCOMPARE( outputIds( u"UNCHANGED"_s ), QList<long long>() << 1 );
+  QCOMPARE( outputIds( u"ADDED"_s ), QList<long long>() << 5 );
+  QCOMPARE( outputIds( u"DELETED"_s ), QList<long long>() << 4 );
+  QCOMPARE( outputIds( u"CHANGED"_s ), QList<long long>() << 2 << 3 );
+
+  // changed features are taken from the revised layer
+  QgsVectorLayer *changedLayer = qobject_cast<QgsVectorLayer *>( context->getMapLayer( results.value( u"CHANGED"_s ).toString() ) );
+  QVERIFY( changedLayer->getFeatures( u"pk = 2"_s ).nextFeature( f ) );
+  QCOMPARE( f.attribute( u"col1"_s ).toString(), u"b2"_s );
+  QVERIFY( changedLayer->getFeatures( u"pk = 3"_s ).nextFeature( f ) );
+  QCOMPARE( f.geometry().asWkt(), u"LineString (0 2, 11 2)"_s );
+
+  // ignore geometry changes
+  parameters.insert( u"USE_GEOMETRY"_s, false );
+  results = alg->run( parameters, *context, &feedback, &ok );
+  QVERIFY( ok );
+  QCOMPARE( results.value( u"UNCHANGED_COUNT"_s ).toLongLong(), 2LL );
+  QCOMPARE( results.value( u"ADDED_COUNT"_s ).toLongLong(), 1LL );
+  QCOMPARE( results.value( u"DELETED_COUNT"_s ).toLongLong(), 1LL );
+  QCOMPARE( results.value( u"CHANGED_COUNT"_s ).toLongLong(), 1LL );
+  QCOMPARE( outputIds( u"UNCHANGED"_s ), QList<long long>() << 1 << 3 );
+  QCOMPARE( outputIds( u"CHANGED"_s ), QList<long long>() << 2 );
+  // geometries are still present in outputs
+  QgsVectorLayer *deletedLayer = qobject_cast<QgsVectorLayer *>( context->getMapLayer( results.value( u"DELETED"_s ).toString() ) );
+  QVERIFY( deletedLayer->getFeatures().nextFeature( f ) );
+  QCOMPARE( f.geometry().asWkt(), u"LineString (0 3, 10 3)"_s );
+
+  // ignore col1 changes
+  parameters.insert( u"USE_GEOMETRY"_s, true );
+  parameters.insert( u"COMPARE_ATTRIBUTES"_s, u"num"_s );
+  results = alg->run( parameters, *context, &feedback, &ok );
+  QVERIFY( ok );
+  QCOMPARE( outputIds( u"UNCHANGED"_s ), QList<long long>() << 1 << 2 );
+  QCOMPARE( outputIds( u"CHANGED"_s ), QList<long long>() << 3 );
+
+  // nothing to compare: alg should fail, even with a unique ID
+  parameters.insert( u"USE_GEOMETRY"_s, false );
+  parameters.insert( u"COMPARE_ATTRIBUTES"_s, QString() );
+  results = alg->run( parameters, *context, &feedback, &ok );
+  QVERIFY( !ok );
+  // the unique ID field itself is never compared
+  parameters.insert( u"COMPARE_ATTRIBUTES"_s, u"pk"_s );
+  results = alg->run( parameters, *context, &feedback, &ok );
+  QVERIFY( !ok );
+
+  // without a unique ID, changed features are considered as deleted and added
+  parameters.remove( u"UNIQUE_ID"_s );
+  parameters.remove( u"USE_GEOMETRY"_s );
+  parameters.insert( u"COMPARE_ATTRIBUTES"_s, u"col1"_s );
+  results = alg->run( parameters, *context, &feedback, &ok );
+  QVERIFY( ok );
+  QCOMPARE( outputIds( u"UNCHANGED"_s ), QList<long long>() << 1 );
+  QCOMPARE( outputIds( u"ADDED"_s ), QList<long long>() << 2 << 3 << 5 );
+  QCOMPARE( outputIds( u"DELETED"_s ), QList<long long>() << 2 << 3 << 4 );
+  QCOMPARE( results.value( u"CHANGED_COUNT"_s ).toLongLong(), 0LL );
+}
+
+void TestQgsProcessingAlgsPt1::compareDatasetsWithoutGeometry()
+{
+  QgsProject p;
+  QgsVectorLayer *originalLayer = new QgsVectorLayer( u"Point?crs=epsg:4326&field=pk:int&field=col1:string"_s, u"original"_s, u"memory"_s );
+  QVERIFY( originalLayer->isValid() );
+  p.addMapLayer( originalLayer );
+  // differing geometry types and CRS are fine when geometries aren't compared
+  QgsVectorLayer *revisedLayer = new QgsVectorLayer( u"LineString?crs=epsg:3857&field=pk:int&field=col1:string"_s, u"revised"_s, u"memory"_s );
+  QVERIFY( revisedLayer->isValid() );
+  p.addMapLayer( revisedLayer );
+
+  QgsFeature f;
+  f.setGeometry( QgsGeometry::fromWkt( u"Point (1 2)"_s ) );
+  f.setAttributes( QgsAttributes() << 1 << u"a"_s );
+  originalLayer->dataProvider()->addFeature( f );
+  f.setAttributes( QgsAttributes() << 2 << u"a"_s );
+  originalLayer->dataProvider()->addFeature( f );
+  f.setAttributes( QgsAttributes() << 3 << u"b"_s );
+  originalLayer->dataProvider()->addFeature( f );
+
+  f.setGeometry( QgsGeometry::fromWkt( u"LineString (0 0, 10 0)"_s ) );
+  f.setAttributes( QgsAttributes() << 11 << u"a"_s );
+  revisedLayer->dataProvider()->addFeature( f );
+  f.setAttributes( QgsAttributes() << 12 << u"a"_s );
+  revisedLayer->dataProvider()->addFeature( f );
+  f.setAttributes( QgsAttributes() << 13 << u"c"_s );
+  revisedLayer->dataProvider()->addFeature( f );
+
+  std::unique_ptr<QgsProcessingAlgorithm> alg( QgsApplication::processingRegistry()->createAlgorithmById( u"native:detectvectorchanges"_s ) );
+  QVERIFY( alg != nullptr );
+
+  QVariantMap parameters;
+  parameters.insert( u"ORIGINAL"_s, QVariant::fromValue( originalLayer ) );
+  parameters.insert( u"REVISED"_s, QVariant::fromValue( revisedLayer ) );
+  parameters.insert( u"COMPARE_ATTRIBUTES"_s, u"col1"_s );
+  parameters.insert( u"UNCHANGED"_s, QgsProcessing::TEMPORARY_OUTPUT );
+
+  bool ok = false;
+  QgsProcessingFeedback feedback;
+  auto context = std::make_unique<QgsProcessingContext>();
+
+  // differing geometry types - alg should fail
+  QVariantMap results = alg->run( parameters, *context, &feedback, &ok );
+  QVERIFY( !ok );
+
+  parameters.insert( u"USE_GEOMETRY"_s, false );
+  results = alg->run( parameters, *context, &feedback, &ok );
+  QVERIFY( ok );
+  // each "a" original feature is matched only once
+  QCOMPARE( results.value( u"UNCHANGED_COUNT"_s ).toLongLong(), 2LL );
+  QCOMPARE( results.value( u"ADDED_COUNT"_s ).toLongLong(), 1LL );
+  QCOMPARE( results.value( u"DELETED_COUNT"_s ).toLongLong(), 1LL );
+  QCOMPARE( results.value( u"CHANGED_COUNT"_s ).toLongLong(), 0LL );
+
+  // original geometries are kept in outputs
+  QgsVectorLayer *unchangedLayer = qobject_cast<QgsVectorLayer *>( context->getMapLayer( results.value( u"UNCHANGED"_s ).toString() ) );
+  QCOMPARE( unchangedLayer->featureCount(), 2L );
+  QVERIFY( unchangedLayer->getFeatures().nextFeature( f ) );
+  QCOMPARE( f.geometry().asWkt(), u"Point (1 2)"_s );
+
+  f.setGeometry( QgsGeometry::fromWkt( u"LineString (0 0, 10 0)"_s ) );
+  f.setAttributes( QgsAttributes() << 14 << u"a"_s );
+  revisedLayer->dataProvider()->addFeature( f );
+  results = alg->run( parameters, *context, &feedback, &ok );
+  QVERIFY( ok );
+  QCOMPARE( results.value( u"UNCHANGED_COUNT"_s ).toLongLong(), 2LL );
+  QCOMPARE( results.value( u"ADDED_COUNT"_s ).toLongLong(), 2LL );
+  QCOMPARE( results.value( u"DELETED_COUNT"_s ).toLongLong(), 1LL );
+
+  // nothing to compare - alg should fail
+  parameters.insert( u"COMPARE_ATTRIBUTES"_s, QString() );
+  results = alg->run( parameters, *context, &feedback, &ok );
+  QVERIFY( !ok );
 }
 
 void TestQgsProcessingAlgsPt1::shapefileEncoding()
@@ -5669,7 +5958,7 @@ void TestQgsProcessingAlgsPt1::setProjectVariable()
   parameters.insert( u"VALUE"_s, 13 );
   results = alg->run( parameters, *context, &feedback, &ok );
   QVERIFY( ok );
-  scope.reset( QgsExpressionContextUtils::projectScope( &p ) );
+  scope = QgsExpressionContextUtils::projectScope( &p );
   QCOMPARE( scope->variable( u"my_var"_s ).toInt(), 13 );
 }
 
